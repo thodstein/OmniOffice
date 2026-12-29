@@ -1,7 +1,9 @@
+use quick_xml::events::Event;
+use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -156,3 +158,107 @@ pub fn build_pptx_bytes(slides: &[NativeSlidePayload]) -> Result<Vec<u8>, String
 
     Ok(cursor.into_inner())
 }
+
+/// Streaming low-RAM OpenXML .pptx parser written in pure Rust.
+/// Reads sorted `ppt/slides/slideN.xml` entries and extracts `<a:t>` paragraphs into slides.
+pub fn parse_pptx_bytes(bytes: &[u8]) -> Result<Vec<NativeSlidePayload>, String> {
+    let cursor = Cursor::new(bytes);
+    let mut archive = ZipArchive::new(cursor)
+        .map_err(|e| format!("Некорректный OpenXML-архив .pptx: {e}"))?;
+
+    let mut slide_entries: Vec<(usize, String)> = Vec::new();
+    for i in 0..archive.len() {
+        let name = match archive.by_index(i) {
+            Ok(f) => f.name().to_string(),
+            Err(_) => continue,
+        };
+        if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
+            if let Some(num_str) = rest.strip_suffix(".xml") {
+                if let Ok(num) = num_str.parse::<usize>() {
+                    slide_entries.push((num, name));
+                }
+            }
+        }
+    }
+    slide_entries.sort_by_key(|(num, _)| *num);
+
+    let mut slides = Vec::with_capacity(slide_entries.len());
+    for (idx, (_, path)) in slide_entries.into_iter().enumerate() {
+        let mut entry = archive
+            .by_name(&path)
+            .map_err(|e| format!("Не удалось открыть {path}: {e}"))?;
+        let mut xml = String::new();
+        entry
+            .read_to_string(&mut xml)
+            .map_err(|e| format!("Ошибка чтения {path}: {e}"))?;
+
+        let mut reader = Reader::from_str(&xml);
+        let mut buf = Vec::new();
+        let mut in_para = false;
+        let mut in_text = false;
+        let mut current_para = String::new();
+        let mut paragraphs: Vec<String> = Vec::new();
+
+        loop {
+            match reader.read_event_into(&mut buf) {
+                Ok(Event::Start(e)) => {
+                    let local = e.local_name();
+                    if local.as_ref() == b"p" {
+                        in_para = true;
+                        current_para.clear();
+                    } else if local.as_ref() == b"t" && in_para {
+                        in_text = true;
+                    }
+                }
+                Ok(Event::Text(e)) if in_text => {
+                    if let Ok(decoded) = e.unescape() {
+                        current_para.push_str(&decoded);
+                    }
+                }
+                Ok(Event::End(e)) => {
+                    let local = e.local_name();
+                    if local.as_ref() == b"t" {
+                        in_text = false;
+                    } else if local.as_ref() == b"p" {
+                        let trimmed = current_para.trim().to_string();
+                        if !trimmed.is_empty() {
+                            paragraphs.push(trimmed);
+                        }
+                        current_para.clear();
+                        in_para = false;
+                    }
+                }
+                Ok(Event::Eof) => break,
+                Err(e) => return Err(format!("Ошибка XML в {path}: {e}")),
+                _ => {}
+            }
+            buf.clear();
+        }
+
+        let title = paragraphs
+            .first()
+            .cloned()
+            .unwrap_or_else(|| format!("Слайд {}", idx + 1));
+        let subtitle = if paragraphs.len() > 2 {
+            paragraphs[1].clone()
+        } else {
+            String::new()
+        };
+        let body = if paragraphs.len() > 2 {
+            paragraphs[2..].join("\n")
+        } else if paragraphs.len() == 2 {
+            paragraphs[1].clone()
+        } else {
+            String::new()
+        };
+
+        slides.push(NativeSlidePayload {
+            title,
+            subtitle,
+            body,
+        });
+    }
+
+    Ok(slides)
+}
+

@@ -51,7 +51,7 @@ import {
   readDriveFileContent,
   saveBundleToOmniOfficeFolder,
 } from './services/googleDrive';
-import { parseDocxViaRust, parseXlsxViaRust } from './services/nativeBridge';
+import { parseDocxViaRust, parsePptxViaRust, parseXlsxViaRust } from './services/nativeBridge';
 import type { DriveFileItem } from './types/office';
 import {
   buildPptxBlob,
@@ -526,7 +526,19 @@ export default function App() {
           });
           setOfficeMode('excel');
         } else if (lower.endsWith('.pptx')) {
-          const slides = await parsePptxBuffer(sliceBuffer);
+          const rustSlides = await parsePptxViaRust(bytes);
+          const slides: SlideDocumentItem[] =
+            rustSlides && rustSlides.length > 0
+              ? rustSlides.map((s, idx) => ({
+                  id: `rust-sl-${Date.now()}-${idx}`,
+                  title: s.title,
+                  subtitle: s.subtitle,
+                  body: s.body,
+                  notes: '',
+                  layout: idx === 0 ? 'title' : 'bullets',
+                  transition: 'fade',
+                }))
+              : await parsePptxBuffer(sliceBuffer);
           setIncomingSlides({
             id: `${fileName}-${Date.now()}`,
             title: fileName,

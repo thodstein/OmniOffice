@@ -15,6 +15,7 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  BookOpen,
   Braces,
   Calendar,
   CheckSquare,
@@ -133,7 +134,7 @@ const DEFAULT_WORD_HTML = `<h1>Квартальный план и специфи
     </tr>
     <tr>
       <td><strong>OmniExcel</strong></td>
-      <td>255 формул (EN + RU), спарклайны, валидация списков, сводные таблицы, 3 вида графиков</td>
+      <td>305 формул (EN + RU), спарклайны, валидация списков, сводные таблицы, 3 вида графиков</td>
       <td>.xlsx / .csv / .json</td>
       <td>Windows + Android</td>
     </tr>
@@ -287,6 +288,8 @@ export function OmniWordEditor({
         headerText?: string;
         footerText?: string;
         watermarkText?: string;
+        pageColor?: 'white' | 'cream' | 'sepia' | 'slate';
+        pageBorder?: 'none' | 'thin' | 'double';
         comments?: WordCommentItem[];
         snapshots?: WordSnapshotItem[];
       };
@@ -305,6 +308,12 @@ export function OmniWordEditor({
   const [headerText, setHeaderText] = useState(savedWord?.headerText ?? 'OmniOffice · Документ');
   const [footerText, setFooterText] = useState(savedWord?.footerText ?? 'OmniOffice (Rust) · Стр. 1');
   const [watermarkText, setWatermarkText] = useState(savedWord?.watermarkText ?? '');
+  const [pageColor, setPageColor] = useState<'white' | 'cream' | 'sepia' | 'slate'>(
+    savedWord?.pageColor ?? 'white'
+  );
+  const [pageBorder, setPageBorder] = useState<'none' | 'thin' | 'double'>(
+    savedWord?.pageBorder ?? 'none'
+  );
   const [zoom, setZoom] = useState<number>(100);
   const [showRuler, setShowRuler] = useState(true);
   const [showOutline, setShowOutline] = useState(true);
@@ -317,6 +326,7 @@ export function OmniWordEditor({
   const [showLinkInput, setShowLinkInput] = useState(false);
   const [linkUrlDraft, setLinkUrlDraft] = useState('https://');
   const [focusMode, setFocusMode] = useState(false);
+  const [readingMode, setReadingMode] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
   const [comments, setComments] = useState<WordCommentItem[]>(
     savedWord?.comments ?? [
@@ -434,8 +444,8 @@ export function OmniWordEditor({
 
   useEffect(() => {
     if (!editor) return;
-    editor.setEditable(!readOnly);
-  }, [editor, readOnly]);
+    editor.setEditable(!(readOnly || readingMode));
+  }, [editor, readOnly, readingMode]);
 
   // Auto-persist Word state to localStorage + notify parent
   useEffect(() => {
@@ -454,6 +464,8 @@ export function OmniWordEditor({
           headerText,
           footerText,
           watermarkText,
+          pageColor,
+          pageBorder,
           comments,
           snapshots: snapshots.slice(0, 12),
         })
@@ -461,7 +473,7 @@ export function OmniWordEditor({
     } catch {
       // ignore storage quota
     }
-  }, [editor, title, plainTextSnapshot, comments, headerText, footerText, watermarkText, snapshots]);
+  }, [editor, title, plainTextSnapshot, comments, headerText, footerText, watermarkText, pageColor, pageBorder, snapshots]);
 
   // Apply externally loaded document (.docx / Drive / Native FS / Backup)
   useEffect(() => {
@@ -660,8 +672,63 @@ export function OmniWordEditor({
         className="hidden"
       />
 
-      {/* Focus mode exit strip */}
-      {focusMode ? (
+      {/* Reading mode / Focus mode exit strip */}
+      {readingMode ? (
+        <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-[#D8DDE6] bg-white px-4 py-2 text-xs">
+          <div className="flex items-center gap-2">
+            <BookOpen className="h-4 w-4 text-[#185ABD]" />
+            <span className="font-semibold text-[#185ABD]">Режим чтения · {title}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#F8FAFC] px-1.5 py-0.5">
+              <button
+                type="button"
+                onClick={() => setFontSizePt((s) => Math.max(12, s - 1))}
+                className="rounded px-1.5 py-0.5 font-semibold text-[#334155] hover:bg-white"
+              >
+                A−
+              </button>
+              <span className="font-mono text-[11px] tabular-nums text-[#525C6E]">{fontSizePt} pt</span>
+              <button
+                type="button"
+                onClick={() => setFontSizePt((s) => Math.min(22, s + 1))}
+                className="rounded px-1.5 py-0.5 font-semibold text-[#334155] hover:bg-white"
+              >
+                A+
+              </button>
+            </div>
+            <div className="inline-flex items-center gap-1">
+              {(
+                [
+                  { id: 'white', label: 'Белая', bg: '#FFFFFF' },
+                  { id: 'cream', label: 'Кремовая', bg: '#FAF6EE' },
+                  { id: 'sepia', label: 'Сепия', bg: '#F4ECD8' },
+                  { id: 'slate', label: 'Графит', bg: '#1E293B' },
+                ] as const
+              ).map((paper) => (
+                <button
+                  key={paper.id}
+                  type="button"
+                  onClick={() => setPageColor(paper.id)}
+                  title={`Цвет страницы: ${paper.label}`}
+                  className={`h-5 w-5 rounded-full border ${
+                    pageColor === paper.id ? 'border-[#185ABD] ring-2 ring-[#185ABD]/40' : 'border-[#CBD5E1]'
+                  }`}
+                  style={{ backgroundColor: paper.bg }}
+                />
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setReadingMode(false)}
+              className="inline-flex items-center gap-1.5 rounded bg-[#185ABD] px-3 py-1 font-semibold text-white hover:bg-[#144A9C]"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>Выйти из чтения</span>
+            </button>
+          </div>
+        </div>
+      ) : focusMode ? (
         <div className="no-print flex items-center justify-between border-b border-[#D8DDE6] bg-white px-4 py-2 text-xs">
           <span className="font-semibold text-[#185ABD]">Фокус-режим · {title}</span>
           <button
@@ -1305,6 +1372,57 @@ export function OmniWordEditor({
                   className="w-28 rounded border border-[#CBD5E1] px-2 py-1 text-xs"
                 />
                 <div className="h-5 w-px bg-[#E2E5EC]" />
+                <span className="text-[11px] text-[#525C6E]">Цвет листа:</span>
+                {(
+                  [
+                    { id: 'white', label: 'Белая', bg: '#FFFFFF' },
+                    { id: 'cream', label: 'Кремовая', bg: '#FAF6EE' },
+                    { id: 'sepia', label: 'Сепия', bg: '#F4ECD8' },
+                    { id: 'slate', label: 'Графит', bg: '#1E293B' },
+                  ] as const
+                ).map((paper) => (
+                  <button
+                    key={paper.id}
+                    type="button"
+                    onClick={() => setPageColor(paper.id)}
+                    aria-pressed={pageColor === paper.id}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
+                      pageColor === paper.id
+                        ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold'
+                        : 'text-[#334155] hover:bg-[#F3F4F6]'
+                    }`}
+                  >
+                    <span
+                      className="h-3 w-3 rounded-full border border-[#CBD5E1]"
+                      style={{ backgroundColor: paper.bg }}
+                    />
+                    <span>{paper.label}</span>
+                  </button>
+                ))}
+                <div className="h-5 w-px bg-[#E2E5EC]" />
+                <span className="text-[11px] text-[#525C6E]">Рамка:</span>
+                {(
+                  [
+                    { id: 'none', label: 'Нет' },
+                    { id: 'thin', label: 'Тонкая' },
+                    { id: 'double', label: 'Двойная' },
+                  ] as const
+                ).map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => setPageBorder(b.id)}
+                    aria-pressed={pageBorder === b.id}
+                    className={`rounded px-2 py-1 text-[11px] font-medium ${
+                      pageBorder === b.id
+                        ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold'
+                        : 'text-[#334155] hover:bg-[#F3F4F6]'
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+                <div className="h-5 w-px bg-[#E2E5EC]" />
                 <input
                   type="text"
                   value={headerText}
@@ -1606,6 +1724,14 @@ export function OmniWordEditor({
                 >
                   <Eye className="h-3.5 w-3.5" />
                   <span>{readOnly ? 'Только чтение' : 'Режим правки'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReadingMode(true)}
+                  className="inline-flex items-center gap-1.5 rounded bg-[#EFF6FF] px-2.5 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE]"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>Режим чтения</span>
                 </button>
                 <button
                   type="button"
@@ -1911,7 +2037,7 @@ export function OmniWordEditor({
       )}
 
       {/* Quick Slash Block Inserter Bar */}
-      {showSlashBar && !focusMode && (
+      {showSlashBar && !focusMode && !readingMode && (
         <div className="no-print flex flex-wrap items-center gap-1.5 border-b border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 text-xs">
           <span className="font-semibold text-[#185ABD]">Быстрые блоки (/):</span>
           {[
@@ -1986,7 +2112,7 @@ export function OmniWordEditor({
       {/* Main Document Desk: Outline Sidebar + A4 WYSIWYG Page + Optional Comments / Version Diff */}
       <div className={`flex flex-1 min-h-0 overflow-hidden ${darkChrome ? 'bg-[#1E2430]' : ''}`}>
         {/* Live Document Outline Sidebar */}
-        {showOutline && !focusMode && (
+        {showOutline && !focusMode && !readingMode && (
           <aside className="no-print hidden lg:flex w-60 shrink-0 flex-col border-r border-[#D8DDE6] bg-white p-3">
             <div className="flex items-center justify-between border-b border-[#EEF1F5] pb-2 text-xs font-semibold text-[#1E2430]">
               <span>Навигация</span>
@@ -2029,25 +2155,48 @@ export function OmniWordEditor({
         {/* Centered Authentic A4 Paper Canvas */}
         <div ref={pageContainerRef} className="flex-1 overflow-y-auto px-3 py-5 sm:px-8 sm:py-7 pb-20 md:pb-7">
           <div
-            className={`tz-print-sheet relative overflow-hidden mx-auto rounded-sm border border-[#D8DDE6] bg-white shadow-sm transition-all ${pageWidthClass} ${pagePaddingClass}`}
+            className={`tz-print-sheet relative overflow-hidden mx-auto rounded-sm shadow-sm transition-all ${pageWidthClass} ${pagePaddingClass} ${
+              pageColor === 'cream'
+                ? 'bg-[#FAF6EE] text-[#292524] border border-[#E7DEC8]'
+                : pageColor === 'sepia'
+                  ? 'bg-[#F4ECD8] text-[#3B2F23] border border-[#DFD2B5]'
+                  : pageColor === 'slate'
+                    ? 'bg-[#1E293B] text-[#F1F5F9] border border-[#334155]'
+                    : 'bg-white text-[#1E2430] border border-[#D8DDE6]'
+            }`}
             style={{
               fontFamily,
               fontSize: `${Math.round((fontSizePt * zoom) / 100)}px`,
               lineHeight,
             }}
           >
+            {pageBorder !== 'none' && (
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-3 sm:inset-4 rounded-xs ${
+                  pageBorder === 'double'
+                    ? 'border-4 border-double border-[#185ABD]/45'
+                    : 'border border-[#94A3B8]/65'
+                }`}
+              />
+            )}
+
             {watermarkText && (
               <div
                 aria-hidden="true"
                 className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden"
               >
-                <span className="-rotate-35 text-5xl sm:text-7xl font-black tracking-widest text-[#185ABD]/[0.07] uppercase">
+                <span
+                  className={`-rotate-35 text-5xl sm:text-7xl font-black tracking-widest uppercase ${
+                    pageColor === 'slate' ? 'text-white/[0.08]' : 'text-[#185ABD]/[0.07]'
+                  }`}
+                >
                   {watermarkText}
                 </span>
               </div>
             )}
 
-            {showRuler && !focusMode && (
+            {showRuler && !focusMode && !readingMode && (
               <div
                 aria-hidden="true"
                 className="no-print mb-4 flex items-center justify-between border-b border-[#E2E5EC] pb-1.5 font-mono text-[10px] text-[#94A3B8]"
@@ -2065,7 +2214,13 @@ export function OmniWordEditor({
             )}
 
             {headerText && (
-              <div className="mb-4 border-b border-dashed border-[#E2E5EC] pb-2 text-[11px] text-[#64748B]">
+              <div
+                className={`mb-4 border-b border-dashed pb-2 text-[11px] ${
+                  pageColor === 'slate'
+                    ? 'border-[#475569] text-[#94A3B8]'
+                    : 'border-[#E2E5EC] text-[#64748B]'
+                }`}
+              >
                 {headerText}
               </div>
             )}
@@ -2075,7 +2230,13 @@ export function OmniWordEditor({
             </div>
 
             {footerText && (
-              <div className="mt-8 border-t border-dashed border-[#E2E5EC] pt-2 flex items-center justify-between text-[11px] text-[#64748B]">
+              <div
+                className={`mt-8 border-t border-dashed pt-2 flex items-center justify-between text-[11px] ${
+                  pageColor === 'slate'
+                    ? 'border-[#475569] text-[#94A3B8]'
+                    : 'border-[#E2E5EC] text-[#64748B]'
+                }`}
+              >
                 <span>{footerText}</span>
                 <span className="font-mono tabular-nums">{new Date().toLocaleDateString('ru-RU')}</span>
               </div>
@@ -2084,7 +2245,7 @@ export function OmniWordEditor({
         </div>
 
         {/* Optional Time-Travel Version History & Line Diff Sidebar */}
-        {showVersions && !focusMode && (
+        {showVersions && !focusMode && !readingMode && (
           <aside className="no-print w-80 shrink-0 border-l border-[#D8DDE6] bg-white p-4 flex flex-col gap-3">
             <div className="flex items-center justify-between border-b border-[#EEF1F5] pb-2 text-xs font-semibold text-[#1E2430]">
               <span>История версий и Diff</span>
@@ -2172,7 +2333,7 @@ export function OmniWordEditor({
         )}
 
         {/* Optional Review Comments Panel */}
-        {showComments && !focusMode && (
+        {showComments && !focusMode && !readingMode && (
           <aside className="no-print w-72 shrink-0 border-l border-[#D8DDE6] bg-white p-4 flex flex-col gap-3">
             <div className="flex items-center justify-between border-b border-[#EEF1F5] pb-2 text-xs font-semibold text-[#1E2430]">
               <span>Комментарии</span>

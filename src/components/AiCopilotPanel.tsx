@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Bookmark,
   Bot,
   Check,
   ClipboardCopy,
@@ -7,6 +8,7 @@ import {
   FilePlus2,
   Loader2,
   Monitor,
+  Plus,
   RefreshCw,
   Send,
   Settings2,
@@ -150,6 +152,63 @@ const QUICK_ACTIONS: Record<
   ],
 };
 
+const PROMPT_LIBRARY_STORAGE_KEY = 'omnioffice_ai_prompts_v1';
+
+interface SavedPromptItem {
+  id: string;
+  title: string;
+  prompt: string;
+  builtin?: boolean;
+}
+
+const BUILTIN_PROMPT_LIBRARY: SavedPromptItem[] = [
+  {
+    id: 'preset-contract-audit',
+    title: 'Аудит договора / документа',
+    prompt: 'Проведи юридический и деловой аудит документа: выдели 5 главных рисков, неясных формулировок и предложи конкретные правки.',
+    builtin: true,
+  },
+  {
+    id: 'preset-fin-analysis',
+    title: 'Финансовый анализ таблицы',
+    prompt: 'Выполни финансовый анализ таблицы: рассчитай отклонения план/факт, долю каждой категории, найди точки экономии и предложи 3 формулы Excel.',
+    builtin: true,
+  },
+  {
+    id: 'preset-pitch-deck',
+    title: 'Питч-дек (4 слайда JSON)',
+    prompt: 'Сформируй питч-дек из 4 слайдов в формате JSON [{"title","subtitle","body","layout","notes"}] с макетами title, metrics, timeline и chart.',
+    builtin: true,
+  },
+  {
+    id: 'preset-exec-brief',
+    title: 'Резюме для руководителя',
+    prompt: 'Подготовь краткую справку для руководителя (Executive Summary): 3 ключевых факта, 2 риска и план действий на неделю. Верни чистый HTML.',
+    builtin: true,
+  },
+  {
+    id: 'preset-formula-debug',
+    title: 'Проверка формул и ошибок',
+    prompt: 'Проверь формулы и расчёты в таблице на ошибки (#DIV/0!, #VALUE!, логические расхождения) и предложи исправленные формулы начиная с "=".',
+    builtin: true,
+  },
+];
+
+function loadCustomPrompts(): SavedPromptItem[] {
+  try {
+    const raw = localStorage.getItem(PROMPT_LIBRARY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p): p is SavedPromptItem =>
+        Boolean(p && typeof p === 'object' && typeof (p as SavedPromptItem).title === 'string' && typeof (p as SavedPromptItem).prompt === 'string')
+    );
+  } catch {
+    return [];
+  }
+}
+
 function textToCleanHtml(raw: string): string {
   const cleaned = raw.replace(/^```(?:html)?\s*/i, '').replace(/```\s*$/i, '').trim();
   if (/<(h[1-3]|p|ul|ol|table|blockquote)\b/i.test(cleaned)) {
@@ -178,6 +237,10 @@ export function AiCopilotPanel({
 }: AiCopilotPanelProps) {
   const [settings, setSettings] = useState<AiCopilotSettings>(() => loadAiSettings());
   const [showSettings, setShowSettings] = useState(false);
+  const [showPromptLibrary, setShowPromptLibrary] = useState(false);
+  const [customPrompts, setCustomPrompts] = useState<SavedPromptItem[]>(() => loadCustomPrompts());
+  const [newPromptTitle, setNewPromptTitle] = useState('');
+  const [newPromptBody, setNewPromptBody] = useState('');
   const [geminiReady, setGeminiReady] = useState<boolean>(true);
   const [localEngines, setLocalEngines] = useState<NativeLocalAiEngineStatus[]>([]);
   const [hardwareInfo, setHardwareInfo] = useState<NativeHardwareInfo | null>(null);
@@ -190,9 +253,48 @@ export function AiCopilotPanel({
       id: 'welcome-ai',
       role: 'assistant',
       providerLabel: 'Gemini Free Tier (приоритет по умолчанию)',
-      text: 'Готов помочь в Word, Excel (255 формул EN+RU и генерация таблиц) и PowerPoint (генерация слайдов и полных 4-слайдовых презентаций). По умолчанию активен бесплатный тир Gemini этого аккаунта; выше можно переключиться на локальный ИИ или Windows AI Copilot.',
+      text: 'Готов помочь в Word, Excel (305 формул EN+RU и генерация таблиц) и PowerPoint (генерация слайдов и полных 4-слайдовых презентаций). По умолчанию активен бесплатный тир Gemini этого аккаунта; выше можно переключиться на локальный ИИ или Windows AI Copilot.',
     },
   ]);
+
+  const handleSaveCustomPrompt = () => {
+    const titleVal = newPromptTitle.trim();
+    const promptVal = (newPromptBody.trim() || input.trim());
+    if (!titleVal || !promptVal) {
+      onNotify('Укажите название и текст промпта для сохранения в библиотеку.');
+      return;
+    }
+    const nextItem: SavedPromptItem = {
+      id: `custom-${Date.now()}`,
+      title: titleVal,
+      prompt: promptVal,
+    };
+    setCustomPrompts((prev) => {
+      const next = [nextItem, ...prev];
+      try {
+        localStorage.setItem(PROMPT_LIBRARY_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore quota
+      }
+      return next;
+    });
+    setNewPromptTitle('');
+    setNewPromptBody('');
+    onNotify(`Промпт «${titleVal}» сохранён в библиотеку.`);
+  };
+
+  const handleDeleteCustomPrompt = (id: string) => {
+    setCustomPrompts((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      try {
+        localStorage.setItem(PROMPT_LIBRARY_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore quota
+      }
+      return next;
+    });
+    onNotify('Сохранённый промпт удалён.');
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -351,6 +453,22 @@ export function AiCopilotPanel({
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowPromptLibrary((v) => !v)}
+            aria-pressed={showPromptLibrary}
+            aria-label="Библиотека промптов"
+            title="Библиотека промптов (готовые и свои шаблоны)"
+            className={`rounded p-1.5 text-xs transition-colors ${
+              showPromptLibrary
+                ? 'bg-[#185ABD] text-white'
+                : darkChrome
+                  ? 'hover:bg-[#334155]'
+                  : 'hover:bg-[#E2E8F0]'
+            }`}
+          >
+            <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
           <button
             type="button"
             onClick={() => setShowSettings((s) => !s)}
@@ -608,6 +726,99 @@ export function AiCopilotPanel({
               <span>Автоматический резерв на Gemini Free Tier, если локальный сервер не запущен</span>
             </label>
           )}
+        </div>
+      )}
+
+      {/* Collapsible Saved Prompt Library */}
+      {showPromptLibrary && (
+        <div
+          className={`shrink-0 border-b p-3 text-xs space-y-2 ${
+            darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#E2E8F0] bg-[#F8FAFC]'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">
+              Библиотека промптов ({BUILTIN_PROMPT_LIBRARY.length + customPrompts.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowPromptLibrary(false)}
+              aria-label="Скрыть библиотеку промптов"
+              className="rounded p-0.5 opacity-70 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+            {[...customPrompts, ...BUILTIN_PROMPT_LIBRARY].map((item) => (
+              <div
+                key={item.id}
+                className={`flex items-center justify-between gap-1.5 rounded border px-2 py-1.5 ${
+                  darkChrome ? 'border-[#334155] bg-[#1E293B]' : 'border-[#CBD5E1] bg-white'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInput(item.prompt);
+                    setShowPromptLibrary(false);
+                    onNotify(`Промпт «${item.title}» подставлен в поле запроса.`);
+                  }}
+                  className="min-w-0 flex-1 text-left hover:text-[#185ABD]"
+                >
+                  <div className="truncate font-semibold text-[11px]">{item.title}</div>
+                  <div className="truncate text-[10px] opacity-70">{item.prompt}</div>
+                </button>
+                {!item.builtin && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteCustomPrompt(item.id)}
+                    aria-label={`Удалить промпт ${item.title}`}
+                    className="rounded p-1 text-[#B91C1C] hover:bg-[#FEF2F2] shrink-0"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-1.5 border-t border-current/10 pt-2">
+            <div className="text-[10px] font-semibold uppercase opacity-70">Добавить свой шаблон</div>
+            <input
+              type="text"
+              value={newPromptTitle}
+              onChange={(e) => setNewPromptTitle(e.target.value)}
+              placeholder="Название шаблона..."
+              aria-label="Название нового промпта"
+              className={`w-full rounded border px-2 py-1 text-xs ${
+                darkChrome
+                  ? 'border-[#475569] bg-[#1E293B] text-white'
+                  : 'border-[#CBD5E1] bg-white text-[#1E2430]'
+              }`}
+            />
+            <input
+              type="text"
+              value={newPromptBody}
+              onChange={(e) => setNewPromptBody(e.target.value)}
+              placeholder="Текст промпта (или оставьте пустым — возьмётся из поля ввода)"
+              aria-label="Текст нового промпта"
+              className={`w-full rounded border px-2 py-1 text-xs ${
+                darkChrome
+                  ? 'border-[#475569] bg-[#1E293B] text-white'
+                  : 'border-[#CBD5E1] bg-white text-[#1E2430]'
+              }`}
+            />
+            <button
+              type="button"
+              onClick={handleSaveCustomPrompt}
+              className="inline-flex items-center gap-1 rounded bg-[#185ABD] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C]"
+            >
+              <Plus className="h-3 w-3" />
+              <span>Сохранить промпт</span>
+            </button>
+          </div>
         </div>
       )}
 

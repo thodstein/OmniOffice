@@ -91,6 +91,11 @@ fn build_xlsx_native(sheets: Vec<NativeSheetPayload>) -> Result<Vec<u8>, String>
 }
 
 #[tauri::command]
+fn parse_pptx_native(bytes: Vec<u8>) -> Result<Vec<NativeSlidePayload>, String> {
+    pptx_native::parse_pptx_bytes(&bytes)
+}
+
+#[tauri::command]
 fn build_pptx_native(slides: Vec<NativeSlidePayload>) -> Result<Vec<u8>, String> {
     pptx_native::build_pptx_bytes(&slides)
 }
@@ -105,6 +110,12 @@ fn inspect_workspace_stats_native(app: AppHandle) -> Result<WorkspaceStats, Stri
 fn export_workspace_zip_native(app: AppHandle) -> Result<Vec<u8>, String> {
     let dir = resolve_workspace_dir(&app)?;
     workspace_bundle::export_workspace_bundle_zip(&dir)
+}
+
+#[tauri::command]
+fn create_backup_snapshot_native(app: AppHandle) -> Result<String, String> {
+    let dir = resolve_workspace_dir(&app)?;
+    workspace_bundle::create_backup_snapshot(&dir)
 }
 
 #[tauri::command]
@@ -153,9 +164,11 @@ pub fn run() {
             build_docx_native,
             parse_xlsx_native,
             build_xlsx_native,
+            parse_pptx_native,
             build_pptx_native,
             inspect_workspace_stats_native,
             export_workspace_zip_native,
+            create_backup_snapshot_native,
             verify_workspace_integrity_native,
             detect_local_ai_engines,
             invoke_local_ai_native,

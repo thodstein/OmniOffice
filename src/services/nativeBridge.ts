@@ -130,8 +130,23 @@ export async function buildXlsxViaRust(sheets: NativeRustSheet[]): Promise<Uint8
   }
 }
 
+export interface NativeRustSlide {
+  title: string;
+  subtitle: string;
+  body: string;
+}
+
+export async function parsePptxViaRust(bytes: Uint8Array): Promise<NativeRustSlide[] | null> {
+  if (!isNativeTauriRuntime()) return null;
+  try {
+    return await tauriInvoke<NativeRustSlide[]>('parse_pptx_native', { bytes: Array.from(bytes) });
+  } catch {
+    return null;
+  }
+}
+
 export async function buildPptxViaRust(
-  slides: Array<{ title: string; subtitle: string; body: string }>
+  slides: NativeRustSlide[]
 ): Promise<Uint8Array | null> {
   if (!isNativeTauriRuntime()) return null;
   try {
@@ -169,6 +184,15 @@ export async function exportNativeWorkspaceZip(): Promise<Uint8Array | null> {
   }
 }
 
+export async function createNativeBackupSnapshot(): Promise<string | null> {
+  if (!isNativeTauriRuntime()) return null;
+  try {
+    return await tauriInvoke<string>('create_backup_snapshot_native');
+  } catch {
+    return null;
+  }
+}
+
 export interface NativeFileIntegrityEntry {
   name: string;
   sizeBytes: number;
@@ -194,8 +218,8 @@ export async function verifyNativeWorkspaceIntegrity(): Promise<NativeFileIntegr
   }
   // Browser preview deterministic FNV-1a 64-bit checksum audit of local workspace storage
   const keys = [
-    { key: 'omnioffice_pro_word_v2', label: 'OmniWord_Workspace.docx (локальный кэш)' },
-    { key: 'omnioffice_pro_excel_v2', label: 'OmniExcel_Workbook.xlsx (локальный кэш)' },
+    { key: 'omnioffice_pro_word_v3', label: 'OmniWord_Workspace.docx (локальный кэш)' },
+    { key: 'omnioffice_pro_excel_v3', label: 'OmniExcel_Workbook.xlsx (локальный кэш)' },
     { key: 'omnioffice_pro_slides_v2', label: 'OmniSlides_Deck.pptx (локальный кэш)' },
   ];
   const entries: NativeFileIntegrityEntry[] = [];

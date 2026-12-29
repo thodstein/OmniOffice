@@ -218,6 +218,43 @@ export const RU_EXCEL_FUNCTION_ALIASES: Record<string, string> = {
   'ВЕЙБУЛЛ': 'WEIBULL',
   'ЭКСПРАСП': 'EXPONDIST',
   'НОРМСТОБР': 'NORMSINV',
+  'ПУСТЬ': 'LET',
+  'ПОСЛЕДОВ': 'SEQUENCE',
+  'ВЗЯТЬ': 'TAKE',
+  'УДАЛИТЬ': 'DROP',
+  'ВСТЕК': 'VSTACK',
+  'ГСТЕК': 'HSTACK',
+  'ВСТОЛБ': 'TOCOL',
+  'ВЫБОРСТОЛБ': 'CHOOSECOLS',
+  'ВЫБОРСТРОК': 'CHOOSEROWS',
+  'ПОИСКПОЗX': 'XMATCH',
+  'ПОИСКПОЗХ': 'XMATCH',
+  'МНИМ.СУММ': 'IMSUM',
+  'МНИМ.РАЗН': 'IMSUB',
+  'МНИМ.ПРОИЗВЕД': 'IMPRODUCT',
+  'МНИМ.ДЕЛ': 'IMDIV',
+  'МНИМ.СТЕПЕНЬ': 'IMPOWER',
+  'МНИМ.АРГУМЕНТ': 'IMARGUMENT',
+  'МНИМ.КОРЕНЬ': 'IMSQRT',
+  'МНИМ.EXP': 'IMEXP',
+  'МНИМ.LN': 'IMLN',
+  'МНИМ.SIN': 'IMSIN',
+  'МНИМ.COS': 'IMCOS',
+  'БЕССЕЛЬ.J': 'BESSELJ',
+  'ГАММА': 'GAMMA',
+  'ГАММАНЛОГ': 'GAMMALN',
+  'ФИШЕРОБР': 'FISHERINV',
+  'НОРМСТРАСП': 'NORMSDIST',
+  'НОРМОБР': 'NORMINV',
+  'ДОВЕРИТ.НОРМ': 'CONFIDENCE.NORM',
+  'ЛОГНОРМ.РАСП': 'LOGNORM.DIST',
+  'ЛОГНОРМ.ОБР': 'LOGNORM.INV',
+  'КОДИР.URL': 'ENCODEURL',
+  'ФИКСИРОВАННЫЙ': 'FIXED',
+  'РУБЛЬ': 'DOLLAR',
+  'ДЛИТ': 'DURATION',
+  'МДЛИТ': 'MDURATION',
+  'ЦЕНАСКИДКА': 'PRICEDISC',
 };
 
 export const EXCEL_FUNCTION_CATALOG: ExcelFunctionDoc[] = [
@@ -509,6 +546,66 @@ export const EXCEL_FUNCTION_CATALOG: ExcelFunctionDoc[] = [
   { name: 'NORMSINV', ruAlias: 'НОРМСТОБР', category: 'Статистика', signature: 'NORMSINV(p)', description: 'Обратное стандартное нормальное распределение (квантиль Z)', example: '=ROUND(NORMSINV(0.975), 2)' },
   { name: 'EXPONDIST', ruAlias: 'ЭКСПРАСП', category: 'Статистика', signature: 'EXPONDIST(x, lambda, интегр)', description: 'Экспоненциальное распределение вероятностей', example: '=ROUND(EXPONDIST(2, 0.5, TRUE), 4)' },
   { name: 'WEIBULL', ruAlias: 'ВЕЙБУЛЛ', category: 'Статистика', signature: 'WEIBULL(x, alpha, beta, интегр)', description: 'Распределение Вейбулла (надёжность/время жизни)', example: '=ROUND(WEIBULL(2, 2, 3, TRUE), 4)' },
+
+  // === EXCEL 365 МАССИВЫ И ПЕРЕМЕННЫЕ (10) ===
+  { name: 'LET', ruAlias: 'ПУСТЬ', category: 'Логика', signature: 'LET(имя1, знач1, ..., вычисление)', description: 'Локальные переменные внутри одной формулы', example: '=LET(x, 12, y, 5, x * y + 10)' },
+  { name: 'SEQUENCE', ruAlias: 'ПОСЛЕДОВ', category: 'Поиск и ссылки', signature: 'SEQUENCE(кол_во[, столб, старт, шаг])', description: 'Генерирует числовую последовательность', example: '=SEQUENCE(5, 1, 10, 5)' },
+  { name: 'TAKE', ruAlias: 'ВЗЯТЬ', category: 'Поиск и ссылки', signature: 'TAKE(диапазон, N)', description: 'Берёт первые N (или последние -N) элементов', example: '=TAKE(A2:A6, 3)' },
+  { name: 'DROP', ruAlias: 'УДАЛИТЬ', category: 'Поиск и ссылки', signature: 'DROP(диапазон, N)', description: 'Отбрасывает первые N (или последние -N) элементов', example: '=DROP(A2:A6, 2)' },
+  { name: 'VSTACK', ruAlias: 'ВСТЕК', category: 'Поиск и ссылки', signature: 'VSTACK(диап1, диап2)', description: 'Вертикально объединяет диапазоны в один список', example: '=VSTACK(A2:A3, A5:A6)' },
+  { name: 'HSTACK', ruAlias: 'ГСТЕК', category: 'Поиск и ссылки', signature: 'HSTACK(диап1, диап2)', description: 'Горизонтально объединяет значения диапазонов', example: '=HSTACK(A2:A2, B2:B2)' },
+  { name: 'TOCOL', ruAlias: 'ВСТОЛБ', category: 'Поиск и ссылки', signature: 'TOCOL(диапазон)', description: 'Преобразует таблицу в одномерный столбец', example: '=TOCOL(A2:B3)' },
+  { name: 'CHOOSECOLS', ruAlias: 'ВЫБОРСТОЛБ', category: 'Поиск и ссылки', signature: 'CHOOSECOLS(диапазон, №столб)', description: 'Извлекает указанный столбец диапазона', example: '=CHOOSECOLS(A2:C4, 2)' },
+  { name: 'CHOOSEROWS', ruAlias: 'ВЫБОРСТРОК', category: 'Поиск и ссылки', signature: 'CHOOSEROWS(диапазон, №строк)', description: 'Извлекает указанную строку диапазона', example: '=CHOOSEROWS(A2:C4, 2)' },
+  { name: 'XMATCH', ruAlias: 'ПОИСКПОЗX', category: 'Поиск и ссылки', signature: 'XMATCH(искомое, диапазон[, режим])', description: 'Современный поиск позиции элемента (вкл. обратный)', example: '=XMATCH("QA", B2:B6)' },
+
+  // === ПОЛНАЯ АЛГЕБРА КОМПЛЕКСНЫХ ЧИСЕЛ И БЕССЕЛЬ (12) ===
+  { name: 'IMSUM', ruAlias: 'МНИМ.СУММ', category: 'Инженерные', signature: 'IMSUM("1+2i", "3+4i")', description: 'Сумма комплексных чисел', example: '=IMSUM("1+2i", "3+4i")' },
+  { name: 'IMSUB', ruAlias: 'МНИМ.РАЗН', category: 'Инженерные', signature: 'IMSUB("5+3i", "2+i")', description: 'Разность комплексных чисел', example: '=IMSUB("5+3i", "2+i")' },
+  { name: 'IMPRODUCT', ruAlias: 'МНИМ.ПРОИЗВЕД', category: 'Инженерные', signature: 'IMPRODUCT("1+2i", "3+4i")', description: 'Произведение комплексных чисел', example: '=IMPRODUCT("1+2i", "3+4i")' },
+  { name: 'IMDIV', ruAlias: 'МНИМ.ДЕЛ', category: 'Инженерные', signature: 'IMDIV("4+2i", "1+i")', description: 'Частное двух комплексных чисел', example: '=IMDIV("4+2i", "1+i")' },
+  { name: 'IMPOWER', ruAlias: 'МНИМ.СТЕПЕНЬ', category: 'Инженерные', signature: 'IMPOWER("1+i", 2)', description: 'Возведение комплексного числа в степень', example: '=IMPOWER("1+i", 2)' },
+  { name: 'IMARGUMENT', ruAlias: 'МНИМ.АРГУМЕНТ', category: 'Инженерные', signature: 'IMARGUMENT("1+i")', description: 'Угол (аргумент θ в радианах) комплексного числа', example: '=ROUND(IMARGUMENT("1+i"), 4)' },
+  { name: 'IMSQRT', ruAlias: 'МНИМ.КОРЕНЬ', category: 'Инженерные', signature: 'IMSQRT("3+4i")', description: 'Квадратный корень комплексного числа', example: '=IMSQRT("3+4i")' },
+  { name: 'IMEXP', ruAlias: 'МНИМ.EXP', category: 'Инженерные', signature: 'IMEXP("0+1i")', description: 'Экспонента комплексного числа e^(a+bi)', example: '=IMEXP("0+0i")' },
+  { name: 'IMLN', ruAlias: 'МНИМ.LN', category: 'Инженерные', signature: 'IMLN("1+i")', description: 'Натуральный логарифм комплексного числа', example: '=IMLN("1+0i")' },
+  { name: 'IMSIN', ruAlias: 'МНИМ.SIN', category: 'Инженерные', signature: 'IMSIN("1+i")', description: 'Синус комплексного числа', example: '=IMSIN("0+0i")' },
+  { name: 'IMCOS', ruAlias: 'МНИМ.COS', category: 'Инженерные', signature: 'IMCOS("1+i")', description: 'Косинус комплексного числа', example: '=IMCOS("0+0i")' },
+  { name: 'BESSELJ', ruAlias: 'БЕССЕЛЬ.J', category: 'Инженерные', signature: 'BESSELJ(x, n)', description: 'Функция Бесселя первого рода J_n(x)', example: '=ROUND(BESSELJ(1.5, 0), 4)' },
+
+  // === СПЕЦИАЛЬНАЯ МАТЕМАТИКА И ГИПЕРБОЛА (10) ===
+  { name: 'CSCH', category: 'Математика', signature: 'CSCH(x)', description: 'Гиперболический косеканс (1 / SINH)', example: '=ROUND(CSCH(1), 4)' },
+  { name: 'SECH', category: 'Математика', signature: 'SECH(x)', description: 'Гиперболический секанс (1 / COSH)', example: '=ROUND(SECH(1), 4)' },
+  { name: 'COTH', category: 'Математика', signature: 'COTH(x)', description: 'Гиперболический котангенс (1 / TANH)', example: '=ROUND(COTH(1), 4)' },
+  { name: 'ACOTH', category: 'Математика', signature: 'ACOTH(x)', description: 'Гиперболический арккотангенс (|x| > 1)', example: '=ROUND(ACOTH(2), 4)' },
+  { name: 'GAMMA', ruAlias: 'ГАММА', category: 'Математика', signature: 'GAMMA(x)', description: 'Гамма-функция Эйлера Γ(x)', example: '=ROUND(GAMMA(5), 2)' },
+  { name: 'GAMMALN', ruAlias: 'ГАММАНЛОГ', category: 'Математика', signature: 'GAMMALN(x)', description: 'Натуральный логарифм гамма-функции ln(Γ(x))', example: '=ROUND(GAMMALN(5), 4)' },
+  { name: 'PERMUTATIONA', category: 'Математика', signature: 'PERMUTATIONA(n, k)', description: 'Число перестановок с повторениями n^k', example: '=PERMUTATIONA(3, 2)' },
+  { name: 'ISO.CEILING', category: 'Математика', signature: 'ISO.CEILING(число[, шаг])', description: 'Округление вверх по стандарту ISO', example: '=ISO.CEILING(4.3, 1)' },
+  { name: 'FLOOR.MATH', category: 'Математика', signature: 'FLOOR.MATH(число[, шаг])', description: 'Математическое округление вниз к ближайшему кратному', example: '=FLOOR.MATH(24.3, 5)' },
+  { name: 'CEILING.MATH', category: 'Математика', signature: 'CEILING.MATH(число[, шаг])', description: 'Математическое округление вверх к ближайшему кратному', example: '=CEILING.MATH(24.3, 5)' },
+
+  // === РАСПРЕДЕЛЕНИЯ И КВАНТИЛИ СТАТИСТИКИ (10) ===
+  { name: 'LOGNORM.DIST', ruAlias: 'ЛОГНОРМ.РАСП', category: 'Статистика', signature: 'LOGNORM.DIST(x, mean, sd, cum)', description: 'Логнормальное распределение вероятностей', example: '=ROUND(LOGNORM.DIST(4, 1, 0.5, TRUE), 4)' },
+  { name: 'LOGNORM.INV', ruAlias: 'ЛОГНОРМ.ОБР', category: 'Статистика', signature: 'LOGNORM.INV(p, mean, sd)', description: 'Обратное логнормальное распределение', example: '=ROUND(LOGNORM.INV(0.5, 1, 0.5), 4)' },
+  { name: 'FISHERINV', ruAlias: 'ФИШЕРОБР', category: 'Статистика', signature: 'FISHERINV(y)', description: 'Обратное преобразование Фишера (tanh)', example: '=ROUND(FISHERINV(0.5), 4)' },
+  { name: 'NORMSDIST', ruAlias: 'НОРМСТРАСП', category: 'Статистика', signature: 'NORMSDIST(z)', description: 'Стандартная нормальная функция распределения Φ(z)', example: '=ROUND(NORMSDIST(1.96), 4)' },
+  { name: 'NORMINV', ruAlias: 'НОРМОБР', category: 'Статистика', signature: 'NORMINV(p, mean, sd)', description: 'Обратное нормальное распределение', example: '=ROUND(NORMINV(0.975, 100, 15), 2)' },
+  { name: 'CONFIDENCE.NORM', ruAlias: 'ДОВЕРИТ.НОРМ', category: 'Статистика', signature: 'CONFIDENCE.NORM(alpha, sd, n)', description: 'Доверительный интервал (нормальный закон)', example: '=ROUND(CONFIDENCE.NORM(0.05, 10, 100), 3)' },
+  { name: 'PERCENTILE.INC', category: 'Статистика', signature: 'PERCENTILE.INC(диап, k)', description: 'Персентиль k включительно (0..1)', example: '=PERCENTILE.INC(C2:C6, 0.75)' },
+  { name: 'PERCENTILE.EXC', category: 'Статистика', signature: 'PERCENTILE.EXC(диап, k)', description: 'Персентиль k исключительно (0 < k < 1)', example: '=PERCENTILE.EXC(C2:C6, 0.5)' },
+  { name: 'QUARTILE.INC', category: 'Статистика', signature: 'QUARTILE.INC(диап, q)', description: 'Квартиль включительно (q = 0..4)', example: '=QUARTILE.INC(C2:C6, 3)' },
+  { name: 'QUARTILE.EXC', category: 'Статистика', signature: 'QUARTILE.EXC(диап, q)', description: 'Квартиль исключительно (q = 1..3)', example: '=QUARTILE.EXC(C2:C6, 2)' },
+
+  // === РАСШИРЕННЫЙ ТЕКСТ И ФИНАНСЫ ОБЛИГАЦИЙ (8) ===
+  { name: 'ENCODEURL', ruAlias: 'КОДИР.URL', category: 'Текст', signature: 'ENCODEURL(строка)', description: 'URL-кодирование текста для веб-запросов', example: '=ENCODEURL("Привет мир")' },
+  { name: 'FIXED', ruAlias: 'ФИКСИРОВАННЫЙ', category: 'Текст', signature: 'FIXED(число[, знаки, безРаздел])', description: 'Форматирует число как текст с фиксированным числом знаков', example: '=FIXED(12345.678, 2)' },
+  { name: 'DOLLAR', ruAlias: 'РУБЛЬ', category: 'Текст', signature: 'DOLLAR(число[, знаки])', description: 'Форматирует число в денежную строку', example: '=DOLLAR(12500, 0)' },
+  { name: 'T', category: 'Текст', signature: 'T(значение)', description: 'Возвращает текст, если аргумент — текст, иначе пусто', example: '=T(A2)' },
+  { name: 'PHONETIC', category: 'Текст', signature: 'PHONETIC(диапазон)', description: 'Склеивает текстовые ячейки диапазона', example: '=PHONETIC(A2:A3)' },
+  { name: 'DURATION', ruAlias: 'ДЛИТ', category: 'Финансы', signature: 'DURATION(дата1, дата2, купон, доходн, част)', description: 'Дюрация Маколея для облигации (в годах)', example: '=ROUND(DURATION("2026-01-01", "2031-01-01", 0.08, 0.09, 2), 3)' },
+  { name: 'MDURATION', ruAlias: 'МДЛИТ', category: 'Финансы', signature: 'MDURATION(дата1, дата2, купон, доходн, част)', description: 'Модифицированная дюрация облигации', example: '=ROUND(MDURATION("2026-01-01", "2031-01-01", 0.08, 0.09, 2), 3)' },
+  { name: 'PRICEDISC', ruAlias: 'ЦЕНАСКИДКА', category: 'Финансы', signature: 'PRICEDISC(дата1, дата2, дисконт, выкуп)', description: 'Цена дисконтной ценной бумаги за 100 номинала', example: '=ROUND(PRICEDISC("2026-01-01", "2026-07-01", 0.06, 100), 2)' },
 ];
 
 const COL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -942,6 +1039,41 @@ function formatComplexStr(re: number, im: number): string {
   const imPart = i === 1 ? 'i' : i === -1 ? '-i' : `${i}i`;
   if (r === 0) return imPart;
   return i > 0 ? `${r}+${imPart}` : `${r}${imPart}`;
+}
+
+function gammaLanczos(z: number): number {
+  if (z <= 0 && Number.isInteger(z)) return NaN;
+  const g = 7;
+  const p = [
+    0.99999999999980993,
+    676.5203681218851,
+    -1259.1392167224028,
+    771.32342877765313,
+    -176.61502916214059,
+    12.507343278686905,
+    -0.13857109526572012,
+    9.9843695780195716e-6,
+    1.5056327351493116e-7,
+  ];
+  if (z < 0.5) return Math.PI / (Math.sin(Math.PI * z) * gammaLanczos(1 - z));
+  const z1 = z - 1;
+  let x = p[0];
+  for (let i = 1; i < g + 2; i += 1) x += p[i] / (z1 + i);
+  const t = z1 + g + 0.5;
+  return Math.sqrt(2 * Math.PI) * t ** (z1 + 0.5) * Math.exp(-t) * x;
+}
+
+function besselJApprox(x: number, nRaw: number): number {
+  const n = Math.trunc(nRaw);
+  if (n < 0 || !Number.isFinite(x)) return NaN;
+  let sum = 0;
+  for (let k = 0; k < 25; k += 1) {
+    const term = ((-1) ** k / (factorial(k) * factorial(n + k))) * (x / 2) ** (2 * k + n);
+    if (!Number.isFinite(term)) break;
+    sum += term;
+    if (Math.abs(term) < 1e-12) break;
+  }
+  return sum;
 }
 
 function substituteNamedRanges(formula: string, namedRanges?: NamedRangesMap): string {
@@ -1444,6 +1576,199 @@ export function evaluateCellValue(
   if (imConjMatch) {
     const z = parseComplexStr(resolveStringArg(imConjMatch[1]));
     return z ? formatComplexStr(z.re, -z.im) : '#NUM!';
+  }
+
+  // === EXCEL 365 LET, SEQUENCE, TAKE, DROP, VSTACK, HSTACK, TOCOL, CHOOSECOLS, CHOOSEROWS ===
+  const letFnMatch = /^LET\s*\((.+)\)$/i.exec(formula);
+  if (letFnMatch) {
+    const p = splitTopLevelArgs(letFnMatch[1]);
+    if (p.length >= 3 && p.length % 2 === 1) {
+      const localVars: NamedRangesMap = { ...(namedRanges || {}) };
+      for (let i = 0; i < p.length - 1; i += 2) {
+        const varName = p[i].trim();
+        const varVal = evaluateCellValue('__LET__', { ...grid, __LET__: `=${p[i + 1]}` }, new Set(nextVisited), localVars);
+        localVars[varName] = Number.isFinite(Number(varVal)) ? varVal : `"${varVal}"`;
+      }
+      return evaluateCellValue('__LET__', { ...grid, __LET__: `=${p[p.length - 1]}` }, new Set(nextVisited), localVars);
+    }
+    return '#VALUE!';
+  }
+
+  const seqFnMatch = /^SEQUENCE\s*\((.+)\)$/i.exec(formula);
+  if (seqFnMatch) {
+    const p = splitTopLevelArgs(seqFnMatch[1]);
+    const rowsN = Math.max(0, Math.min(50, Math.trunc(resolveNumArg(p[0] || '0'))));
+    const colsN = p[1] ? Math.max(1, Math.min(20, Math.trunc(resolveNumArg(p[1])))) : 1;
+    const startVal = p[2] ? resolveNumArg(p[2]) : 1;
+    const stepVal = p[3] ? resolveNumArg(p[3]) : 1;
+    const total = Math.min(50, rowsN * colsN);
+    const out: string[] = [];
+    for (let i = 0; i < total; i += 1) out.push(String(startVal + i * stepVal));
+    return out.join(', ');
+  }
+
+  const takeDropFnMatch = /^(TAKE|DROP)\s*\((.+)\)$/i.exec(formula);
+  if (takeDropFnMatch) {
+    const fn = takeDropFnMatch[1].toUpperCase();
+    const p = splitTopLevelArgs(takeDropFnMatch[2]);
+    if (p.length >= 2 && p[0].includes(':')) {
+      const [s, e] = p[0].split(':');
+      const vals = expandRange(s, e).map((r) => getRawOrEvaluated(r)).filter((v) => v !== '');
+      const n = Math.trunc(resolveNumArg(p[1]));
+      if (fn === 'TAKE') {
+        const sliced = n >= 0 ? vals.slice(0, n) : vals.slice(n);
+        return sliced.join(', ');
+      }
+      const sliced = n >= 0 ? vals.slice(n) : vals.slice(0, Math.max(0, vals.length + n));
+      return sliced.join(', ');
+    }
+    return '#VALUE!';
+  }
+
+  const stackFnMatch = /^(VSTACK|HSTACK|TOCOL|PHONETIC)\s*\((.+)\)$/i.exec(formula);
+  if (stackFnMatch) {
+    const fn = stackFnMatch[1].toUpperCase();
+    const p = splitTopLevelArgs(stackFnMatch[2]);
+    const vals: string[] = [];
+    for (const part of p) {
+      if (part.includes(':')) {
+        const [s, e] = part.split(':');
+        for (const r of expandRange(s, e)) {
+          const v = getRawOrEvaluated(r);
+          if (v !== '') vals.push(v);
+        }
+      } else {
+        const v = resolveStringArg(part);
+        if (v !== '') vals.push(v);
+      }
+    }
+    return fn === 'PHONETIC' ? vals.join('') : fn === 'HSTACK' ? vals.join(' | ') : vals.join(', ');
+  }
+
+  const chooseSliceMatch = /^(CHOOSECOLS|CHOOSEROWS)\s*\((.+)\)$/i.exec(formula);
+  if (chooseSliceMatch) {
+    const fn = chooseSliceMatch[1].toUpperCase();
+    const p = splitTopLevelArgs(chooseSliceMatch[2]);
+    if (p.length >= 2 && p[0].includes(':')) {
+      const [s, e] = p[0].split(':');
+      const st = parseCellRef(s);
+      const en = parseCellRef(e);
+      if (st && en) {
+        const minR = Math.min(st.row, en.row);
+        const maxR = Math.max(st.row, en.row);
+        const minC = Math.min(st.col, en.col);
+        const maxC = Math.max(st.col, en.col);
+        const idx = Math.trunc(resolveNumArg(p[1]));
+        const out: string[] = [];
+        if (fn === 'CHOOSECOLS') {
+          const targetC = idx > 0 ? minC + idx - 1 : maxC + idx + 1;
+          if (targetC < minC || targetC > maxC) return '#VALUE!';
+          for (let r = minR; r <= maxR; r += 1) {
+            const v = getRawOrEvaluated(`${colIndexToLetter(targetC)}${r}`);
+            if (v !== '') out.push(v);
+          }
+        } else {
+          const targetR = idx > 0 ? minR + idx - 1 : maxR + idx + 1;
+          if (targetR < minR || targetR > maxR) return '#VALUE!';
+          for (let c = minC; c <= maxC; c += 1) {
+            const v = getRawOrEvaluated(`${colIndexToLetter(c)}${targetR}`);
+            if (v !== '') out.push(v);
+          }
+        }
+        return out.join(', ');
+      }
+    }
+    return '#VALUE!';
+  }
+
+  // === COMPLEX ALGEBRA STRING OUTPUTS (IMSUM, IMSUB, IMPRODUCT, IMDIV, IMPOWER, IMSQRT, IMEXP, IMLN, IMSIN, IMCOS) ===
+  const complexOpsMatch = /^(IMSUM|IMSUB|IMPRODUCT|IMDIV|IMPOWER|IMSQRT|IMEXP|IMLN|IMSIN|IMCOS)\s*\((.+)\)$/i.exec(formula);
+  if (complexOpsMatch) {
+    const fn = complexOpsMatch[1].toUpperCase();
+    const p = splitTopLevelArgs(complexOpsMatch[2]);
+    if (fn === 'IMSUM' || fn === 'IMPRODUCT') {
+      let accRe = fn === 'IMSUM' ? 0 : 1;
+      let accIm = 0;
+      for (const arg of p) {
+        const z = parseComplexStr(resolveStringArg(arg));
+        if (!z) return '#NUM!';
+        if (fn === 'IMSUM') {
+          accRe += z.re;
+          accIm += z.im;
+        } else {
+          const nextRe = accRe * z.re - accIm * z.im;
+          const nextIm = accRe * z.im + accIm * z.re;
+          accRe = nextRe;
+          accIm = nextIm;
+        }
+      }
+      return formatComplexStr(accRe, accIm);
+    }
+    const z1 = parseComplexStr(resolveStringArg(p[0] || ''));
+    if (!z1) return '#NUM!';
+    if (fn === 'IMSUB' && p.length >= 2) {
+      const z2 = parseComplexStr(resolveStringArg(p[1]));
+      return z2 ? formatComplexStr(z1.re - z2.re, z1.im - z2.im) : '#NUM!';
+    }
+    if (fn === 'IMDIV' && p.length >= 2) {
+      const z2 = parseComplexStr(resolveStringArg(p[1]));
+      if (!z2) return '#NUM!';
+      const denom = z2.re * z2.re + z2.im * z2.im;
+      if (denom === 0) return '#DIV/0!';
+      return formatComplexStr((z1.re * z2.re + z1.im * z2.im) / denom, (z1.im * z2.re - z1.re * z2.im) / denom);
+    }
+    if (fn === 'IMPOWER' && p.length >= 2) {
+      const n = resolveNumArg(p[1]);
+      const r = Math.hypot(z1.re, z1.im);
+      const theta = Math.atan2(z1.im, z1.re);
+      const rn = r ** n;
+      return formatComplexStr(rn * Math.cos(n * theta), rn * Math.sin(n * theta));
+    }
+    if (fn === 'IMSQRT') {
+      const r = Math.hypot(z1.re, z1.im);
+      const theta = Math.atan2(z1.im, z1.re);
+      const sr = Math.sqrt(r);
+      return formatComplexStr(sr * Math.cos(theta / 2), sr * Math.sin(theta / 2));
+    }
+    if (fn === 'IMEXP') {
+      const er = Math.exp(z1.re);
+      return formatComplexStr(er * Math.cos(z1.im), er * Math.sin(z1.im));
+    }
+    if (fn === 'IMLN') {
+      const r = Math.hypot(z1.re, z1.im);
+      if (r === 0) return '#NUM!';
+      return formatComplexStr(Math.log(r), Math.atan2(z1.im, z1.re));
+    }
+    if (fn === 'IMSIN') {
+      return formatComplexStr(Math.sin(z1.re) * Math.cosh(z1.im), Math.cos(z1.re) * Math.sinh(z1.im));
+    }
+    if (fn === 'IMCOS') {
+      return formatComplexStr(Math.cos(z1.re) * Math.cosh(z1.im), -Math.sin(z1.re) * Math.sinh(z1.im));
+    }
+  }
+
+  // === EXTENDED TEXT FORMATTING (ENCODEURL, FIXED, DOLLAR, T) ===
+  const textExtFmtMatch = /^(ENCODEURL|FIXED|DOLLAR|T)\s*\((.+)\)$/i.exec(formula);
+  if (textExtFmtMatch) {
+    const fn = textExtFmtMatch[1].toUpperCase();
+    const p = splitTopLevelArgs(textExtFmtMatch[2]);
+    if (fn === 'ENCODEURL') return encodeURIComponent(resolveStringArg(p[0] || ''));
+    if (fn === 'T') {
+      const rawArg = (p[0] || '').trim();
+      const val = /^\$?[A-Z]+\$?\d+$/i.test(rawArg) ? getRawOrEvaluated(rawArg) : resolveStringArg(rawArg);
+      const n = Number(val.replace(',', '.'));
+      return val !== '' && !Number.isFinite(n) ? val : '';
+    }
+    const num = resolveNumArg(p[0] || '0');
+    const dec = p[1] !== undefined ? Math.max(0, Math.min(8, Math.trunc(resolveNumArg(p[1])))) : 2;
+    if (!Number.isFinite(num)) return '#VALUE!';
+    if (fn === 'FIXED') {
+      const noCommas = p[2] ? /^true|1|истина$/i.test(p[2].trim()) : false;
+      return noCommas
+        ? num.toFixed(dec)
+        : num.toLocaleString('ru-RU', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    }
+    return `${num.toLocaleString('ru-RU', { minimumFractionDigits: dec, maximumFractionDigits: dec })} ₽`;
   }
 
   // === INFORMATION FUNCTIONS ===
@@ -2326,22 +2651,141 @@ export function evaluateCellValue(
     return fnRaw.toUpperCase() === 'ROW' ? String(parsed.row) : String(parsed.col + 1);
   });
 
-  expr = expr.replace(/\b(IMREAL|IMAGINARY|IMABS)\s*\(([^()]+)\)/gi, (_m, fnRaw: string, argRaw: string) => {
+  expr = expr.replace(/\b(IMREAL|IMAGINARY|IMABS|IMARGUMENT)\s*\(([^()]+)\)/gi, (_m, fnRaw: string, argRaw: string) => {
     const z = parseComplexStr(resolveStringArg(argRaw));
     if (!z) return 'NaN';
     const fn = fnRaw.toUpperCase();
     if (fn === 'IMREAL') return String(z.re);
     if (fn === 'IMAGINARY') return String(z.im);
+    if (fn === 'IMARGUMENT') return String(Math.atan2(z.im, z.re));
     return String(Math.hypot(z.re, z.im));
   });
 
-  expr = expr.replace(/\b(ERF|ERFC|NORMSINV)\s*\(([^()]+)\)/gi, (_m, fnRaw: string, argRaw: string) => {
+  expr = expr.replace(/\b(ERF|ERFC|NORMSINV|NORMSDIST|FISHERINV|GAMMA|GAMMALN)\s*\(([^()]+)\)/gi, (_m, fnRaw: string, argRaw: string) => {
     const x = resolveNumArg(argRaw);
     const fn = fnRaw.toUpperCase();
     if (fn === 'ERF') return String(erfApprox(x));
     if (fn === 'ERFC') return String(1 - erfApprox(x));
-    return String(normSInvApprox(x));
+    if (fn === 'NORMSINV') return String(normSInvApprox(x));
+    if (fn === 'NORMSDIST') return String(0.5 * (1 + erfApprox(x / Math.SQRT2)));
+    if (fn === 'FISHERINV') return String(Math.tanh(x));
+    if (fn === 'GAMMA') return String(gammaLanczos(x));
+    const g = gammaLanczos(x);
+    return g > 0 ? String(Math.log(g)) : 'NaN';
   });
+
+  expr = expr.replace(/\bBESSELJ\s*\(([^()]+)\)/gi, (_m, argsRaw: string) => {
+    const p = splitTopLevelArgs(argsRaw);
+    if (p.length < 2) return 'NaN';
+    return String(besselJApprox(resolveNumArg(p[0]), resolveNumArg(p[1])));
+  });
+
+  expr = expr.replace(/\bXMATCH\s*\(([^()]+)\)/gi, (_m, argsRaw: string) => {
+    const p = splitTopLevelArgs(argsRaw);
+    if (p.length < 2 || !p[1].includes(':')) return 'NaN';
+    const needle = resolveStringArg(p[0]).trim().toLowerCase();
+    const [s, e] = p[1].split(':');
+    const refs = expandRange(s, e);
+    const searchMode = p[3] ? Math.trunc(resolveNumArg(p[3])) : 1;
+    if (searchMode === -1) {
+      for (let i = refs.length - 1; i >= 0; i -= 1) {
+        if (getRawOrEvaluated(refs[i]).trim().toLowerCase() === needle) return String(i + 1);
+      }
+      return 'NaN';
+    }
+    for (let i = 0; i < refs.length; i += 1) {
+      if (getRawOrEvaluated(refs[i]).trim().toLowerCase() === needle) return String(i + 1);
+    }
+    return 'NaN';
+  });
+
+  expr = expr.replace(
+    /\b(LOGNORM\.DIST|LOGNORM\.INV|NORMINV|CONFIDENCE\.NORM|PERCENTILE\.INC|PERCENTILE\.EXC|QUARTILE\.INC|QUARTILE\.EXC|DURATION|MDURATION|PRICEDISC)\s*\(([^()]+)\)/gi,
+    (_m, fnRaw: string, argsRaw: string) => {
+      const fn = fnRaw.toUpperCase();
+      const p = splitTopLevelArgs(argsRaw);
+      if (fn === 'LOGNORM.DIST' && p.length >= 4) {
+        const x = resolveNumArg(p[0]);
+        const mean = resolveNumArg(p[1]);
+        const sd = resolveNumArg(p[2]);
+        const cum = /^true|1|истина$/i.test(p[3].trim());
+        if (x <= 0 || sd <= 0) return 'NaN';
+        if (cum) return String(0.5 * (1 + erfApprox((Math.log(x) - mean) / (sd * Math.SQRT2))));
+        return String((1 / (x * sd * Math.sqrt(2 * Math.PI))) * Math.exp(-(((Math.log(x) - mean) ** 2) / (2 * sd * sd))));
+      }
+      if (fn === 'LOGNORM.INV' && p.length >= 3) {
+        const prob = resolveNumArg(p[0]);
+        const mean = resolveNumArg(p[1]);
+        const sd = resolveNumArg(p[2]);
+        if (prob <= 0 || prob >= 1 || sd <= 0) return 'NaN';
+        return String(Math.exp(mean + sd * normSInvApprox(prob)));
+      }
+      if (fn === 'NORMINV' && p.length >= 3) {
+        const prob = resolveNumArg(p[0]);
+        const mean = resolveNumArg(p[1]);
+        const sd = resolveNumArg(p[2]);
+        if (prob <= 0 || prob >= 1 || sd <= 0) return 'NaN';
+        return String(mean + sd * normSInvApprox(prob));
+      }
+      if (fn === 'CONFIDENCE.NORM' && p.length >= 3) {
+        const alpha = resolveNumArg(p[0]);
+        const sd = resolveNumArg(p[1]);
+        const size = resolveNumArg(p[2]);
+        if (alpha <= 0 || alpha >= 1 || sd <= 0 || size < 1) return 'NaN';
+        return String((normSInvApprox(1 - alpha / 2) * sd) / Math.sqrt(size));
+      }
+      if ((fn === 'PERCENTILE.INC' || fn === 'PERCENTILE.EXC' || fn === 'QUARTILE.INC' || fn === 'QUARTILE.EXC') && p.length >= 2) {
+        const vals = collectNumericArgs([p[0]]).sort((a, b) => a - b);
+        if (vals.length === 0) return 'NaN';
+        const rawK = resolveNumArg(p[1]);
+        const k = fn.startsWith('QUARTILE') ? rawK / 4 : rawK;
+        if (fn.endsWith('.EXC')) {
+          if (k <= 0 || k >= 1) return 'NaN';
+          const pos = k * (vals.length + 1) - 1;
+          const lo = Math.max(0, Math.min(vals.length - 1, Math.floor(pos)));
+          const hi = Math.max(0, Math.min(vals.length - 1, Math.ceil(pos)));
+          return String(vals[lo] + (vals[hi] - vals[lo]) * (pos - Math.floor(pos)));
+        }
+        if (k < 0 || k > 1) return 'NaN';
+        const pos = k * (vals.length - 1);
+        const lo = Math.floor(pos);
+        const hi = Math.ceil(pos);
+        return String(vals[lo] + (vals[hi] - vals[lo]) * (pos - lo));
+      }
+      if ((fn === 'DURATION' || fn === 'MDURATION') && p.length >= 5) {
+        const d1 = parseExcelDate(resolveStringArg(p[0]));
+        const d2 = parseExcelDate(resolveStringArg(p[1]));
+        const coupon = resolveNumArg(p[2]);
+        const yld = resolveNumArg(p[3]);
+        const freq = Math.trunc(resolveNumArg(p[4]));
+        if (!d1 || !d2 || freq <= 0 || d2 <= d1) return 'NaN';
+        const years = (d2.getTime() - d1.getTime()) / (365 * 86400000);
+        const periods = Math.max(1, Math.round(years * freq));
+        const r = yld / freq;
+        const c = (coupon * 100) / freq;
+        let pvTotal = 0;
+        let weightedPv = 0;
+        for (let t = 1; t <= periods; t += 1) {
+          const cf = t === periods ? c + 100 : c;
+          const pv = cf / (1 + r) ** t;
+          pvTotal += pv;
+          weightedPv += (t / freq) * pv;
+        }
+        const macDur = pvTotal === 0 ? NaN : weightedPv / pvTotal;
+        return String(fn === 'DURATION' ? macDur : macDur / (1 + r));
+      }
+      if (fn === 'PRICEDISC' && p.length >= 4) {
+        const d1 = parseExcelDate(resolveStringArg(p[0]));
+        const d2 = parseExcelDate(resolveStringArg(p[1]));
+        const disc = resolveNumArg(p[2]);
+        const red = resolveNumArg(p[3]);
+        if (!d1 || !d2 || d2 <= d1) return 'NaN';
+        const dsm = (d2.getTime() - d1.getTime()) / 86400000;
+        return String(red - disc * red * (dsm / 360));
+      }
+      return 'NaN';
+    }
+  );
 
   expr = expr.replace(/\b(ISPMT|DOLLARDE|DOLLARFR|DISC|TBILLEQ|TBILLYIELD)\s*\(([^()]+)\)/gi, (_m, fnRaw: string, argsRaw: string) => {
     const fn = fnRaw.toUpperCase();
@@ -2757,7 +3201,7 @@ export function evaluateCellValue(
   // === MATH & TRIG FUNCTIONS (3 passes so nested expressions like ROUND(DEGREES(ASIN(0.5)), 1) resolve cleanly) ===
   for (let pass = 0; pass < 3; pass += 1) {
     expr = expr.replace(
-      /\b(ABS|SIGN|SQRT|SQRTPI|ROUND|ROUNDUP|ROUNDDOWN|MROUND|TRUNC|EVEN|ODD|POWER|EXP|LN|LOG|LOG10|MOD|QUOTIENT|INT|FLOOR|CEILING|FACTDOUBLE|FACT|COMBINA|COMBIN|PERMUT|SINH|COSH|TANH|ASINH|ACOSH|ATANH|ASIN|ACOS|ATAN2|ATAN|ACOT|SIN|COS|TAN|COT|CSC|SEC|RADIANS|DEGREES)\s*\(([^()]+)\)/gi,
+      /\b(ISO\.CEILING|FLOOR\.MATH|CEILING\.MATH|PERMUTATIONA|ABS|SIGN|SQRT|SQRTPI|ROUND|ROUNDUP|ROUNDDOWN|MROUND|TRUNC|EVEN|ODD|POWER|EXP|LN|LOG|LOG10|MOD|QUOTIENT|INT|FLOOR|CEILING|FACTDOUBLE|FACT|COMBINA|COMBIN|PERMUT|CSCH|SECH|COTH|ACOTH|SINH|COSH|TANH|ASINH|ACOSH|ATANH|ASIN|ACOS|ATAN2|ATAN|ACOT|SIN|COS|TAN|COT|CSC|SEC|RADIANS|DEGREES)\s*\(([^()]+)\)/gi,
       (_m, fnRaw: string, argsRaw: string) => {
         const fn = fnRaw.toUpperCase();
         const parts = splitTopLevelArgs(argsRaw);
@@ -2801,6 +3245,10 @@ export function evaluateCellValue(
         if (fn === 'SINH') return String(Math.sinh(val));
         if (fn === 'COSH') return String(Math.cosh(val));
         if (fn === 'TANH') return String(Math.tanh(val));
+        if (fn === 'CSCH') return val === 0 ? 'NaN' : String(1 / Math.sinh(val));
+        if (fn === 'SECH') return String(1 / Math.cosh(val));
+        if (fn === 'COTH') return val === 0 ? 'NaN' : String(1 / Math.tanh(val));
+        if (fn === 'ACOTH') return Math.abs(val) <= 1 ? 'NaN' : String(0.5 * Math.log((val + 1) / (val - 1)));
         if (fn === 'ASINH') return String(Math.asinh(val));
         if (fn === 'ACOSH') return val < 1 ? 'NaN' : String(Math.acosh(val));
         if (fn === 'ATANH') return Math.abs(val) >= 1 ? 'NaN' : String(Math.atanh(val));
@@ -2835,7 +3283,7 @@ export function evaluateCellValue(
           const mult = resolveNumArg(parts[1] || '1');
           return mult === 0 ? '0' : String(Math.round(val / mult) * mult);
         }
-        if (fn === 'POWER') {
+        if (fn === 'POWER' || fn === 'PERMUTATIONA') {
           const exp = resolveNumArg(parts[1] || '1');
           return Number.isFinite(exp) ? String(val ** exp) : 'NaN';
         }
@@ -2847,12 +3295,12 @@ export function evaluateCellValue(
           const div = resolveNumArg(parts[1] || '1');
           return Number.isFinite(div) && div !== 0 ? String(Math.trunc(val / div)) : 'NaN';
         }
-        if (fn === 'FLOOR') {
+        if (fn === 'FLOOR' || fn === 'FLOOR.MATH') {
           const step = resolveNumArg(parts[1] || '1');
           return Number.isFinite(step) && step !== 0 ? String(Math.floor(val / step) * step) : 'NaN';
         }
-        if (fn === 'CEILING') {
-          const step = resolveNumArg(parts[1] || '1');
+        if (fn === 'CEILING' || fn === 'CEILING.MATH' || fn === 'ISO.CEILING') {
+          const step = Math.abs(resolveNumArg(parts[1] || '1'));
           return Number.isFinite(step) && step !== 0 ? String(Math.ceil(val / step) * step) : 'NaN';
         }
         if (fn === 'COMBIN' || fn === 'COMBINA' || fn === 'PERMUT') {

@@ -12,6 +12,7 @@ import {
   Bold,
   BookOpen,
   Code2,
+  Columns3,
   CopyCheck,
   Crosshair,
   Download,
@@ -36,6 +37,7 @@ import {
   Tag,
   Trash2,
   Undo2,
+  Unlock,
   Upload,
   X,
 } from 'lucide-react';
@@ -279,6 +281,7 @@ export function OmniExcelEditor({
         sheets?: ExcelSheetData[];
         stylesBySheet?: Record<string, Record<string, CellStyle>>;
         colWidths?: Record<number, number>;
+        protectedSheets?: Record<string, boolean>;
       };
     } catch {
       return null;
@@ -354,6 +357,11 @@ export function OmniExcelEditor({
   });
   const [showValidationBar, setShowValidationBar] = useState(false);
   const [validationDraft, setValidationDraft] = useState('');
+  const [protectedSheets, setProtectedSheets] = useState<Record<string, boolean>>(
+    savedExcel?.protectedSheets || {}
+  );
+  const [showTextToColsBar, setShowTextToColsBar] = useState(false);
+  const [splitDelimiter, setSplitDelimiter] = useState(',');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -364,6 +372,7 @@ export function OmniExcelEditor({
   const grid = activeSheet.grid;
   const sheetStyles = stylesBySheet[activeSheet.id] || {};
   const activeStyle = sheetStyles[selectedCell] || {};
+  const isActiveSheetProtected = Boolean(protectedSheets[activeSheet.id]);
 
   // Sync changes upstream + auto-persist workbook and styles to localStorage
   useEffect(() => {
@@ -376,12 +385,12 @@ export function OmniExcelEditor({
     try {
       localStorage.setItem(
         STORAGE_KEY_EXCEL,
-        JSON.stringify({ title, sheets, stylesBySheet, colWidths })
+        JSON.stringify({ title, sheets, stylesBySheet, colWidths, protectedSheets })
       );
     } catch {
       // ignore storage quota
     }
-  }, [title, sheets, grid, rows, cols, stylesBySheet, colWidths]);
+  }, [title, sheets, grid, rows, cols, stylesBySheet, colWidths, protectedSheets]);
 
   // Apply incoming workbook
   useEffect(() => {
@@ -472,11 +481,14 @@ export function OmniExcelEditor({
       if ((e.ctrlKey || e.metaKey) && e.key === '`') {
         e.preventDefault();
         setShowFormulasMode((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        handleCopyAboveDown();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  });
 
   const startResizeColumn = (colIdx: number, startX: number) => {
     const initialW = colWidths[colIdx] || 130;
@@ -675,6 +687,10 @@ export function OmniExcelEditor({
   }, [showDataBars, grid, rows, cols]);
 
   const mutateGrid = (updater: (prev: CellGrid) => CellGrid) => {
+    if (isActiveSheetProtected) {
+      onNotify('Лист защищён от редактирования. Снимите защиту на вкладке «Вид».');
+      return;
+    }
     setSheets((prevSheets) => {
       setUndoStack((u) => [...u.slice(-24), prevSheets]);
       setRedoStack([]);
@@ -686,6 +702,95 @@ export function OmniExcelEditor({
 
   const handleCellChange = (cellId: string, val: string) => {
     mutateGrid((prev) => ({ ...prev, [cellId]: val }));
+  };
+
+  const handleCopyAboveDown = () => {
+    if (isActiveSheetProtected) {
+      onNotify('Лист защищён от редактирования. Снимите защиту на вкладке «Вид».');
+      return;
+    }
+    const parsedTarget = parseCellRef(selectedCell);
+    if (!parsedTarget) return;
+    if (rangeAnchor && rangeAnchor !== selectedCell) {
+      const a = parseCellRef(rangeAnchor);
+      const b = parsedTarget;
+      if (a) {
+        const minRow = Math.min(a.row, b.row);
+        const maxRow = Math.max(a.row, b.row);
+        const minCol = Math.min(a.col, b.col);
+        const maxCol = Math.max(a.col, b.col);
+        if (maxRow > minRow) {
+          mutateGrid((prev) => {
+            const next = { ...prev };
+            for (let c = minCol; c <= maxCol; c += 1) {
+              const colL = colIndexToLetter(c);
+              const srcVal = prev[`${colL}${minRow}`] ?? '';
+              for (let r = minRow + 1; r <= maxRow; r += 1) {
+                next[`${colL}${r}`] = shiftFormulaRowRefs(srcVal, r - minRow);
+              }
+            }
+            return next;
+          });
+          onNotify(`Диапазон заполнен вниз (Ctrl+D): строки ${minRow}–${maxRow}.`);
+          return;
+        }
+      }
+    }
+    if (parsedTarget.row <= 1) {
+      onNotify('Выберите ячейку ниже первой строки для копирования сверху (Ctrl+D).');
+      return;
+    }
+    const colL = colIndexToLetter(parsedTarget.col);
+    const srcRef = `${colL}${parsedTarget.row - 1}`;
+    const srcVal = grid[srcRef] ?? '';
+    const shifted = shiftFormulaRowRefs(srcVal, 1);
+    mutateGrid((prev) => ({ ...prev, [selectedCell]: shifted }));
+    onNotify(`Скопировано из ${srcRef} в ${selectedCell} (Ctrl+D).`);
+  };
+
+  const handleTextToColumns = () => {
+    const parsed = parseCellRef(selectedCell);
+    const startCol = parsed ? parsed.col : 0;
+    const rawDelim = splitDelimiter === '\\t' ? '\t' : splitDelimiter;
+    if (!rawDelim) {
+      onNotify('Укажите разделитель для разбиения текста по столбцам.');
+      return;
+    }
+    let affectedRows = 0;
+    let maxParts = 1;
+    const splitPlan: Array<{ row: number; parts: string[] }> = [];
+    for (let r = 2; r <= rows; r += 1) {
+      const ref = `${colIndexToLetter(startCol)}${r}`;
+      const val = (grid[ref] ?? '').trim();
+      if (!val || val.startsWith('=')) continue;
+      if (val.includes(rawDelim)) {
+        const parts = val.split(rawDelim).map((p) => p.trim());
+        if (parts.length > 1) {
+          splitPlan.push({ row: r, parts });
+          maxParts = Math.max(maxParts, parts.length);
+          affectedRows += 1;
+        }
+      }
+    }
+    if (affectedRows === 0) {
+      onNotify(`В столбце ${colIndexToLetter(startCol)} не найдено значений с разделителем «${splitDelimiter}».`);
+      return;
+    }
+    const neededCols = Math.min(20, startCol + maxParts);
+    if (neededCols > cols) setCols(neededCols);
+    mutateGrid((prev) => {
+      const next = { ...prev };
+      for (const item of splitPlan) {
+        item.parts.forEach((part, offset) => {
+          if (startCol + offset < 20) {
+            next[`${colIndexToLetter(startCol + offset)}${item.row}`] = part;
+          }
+        });
+      }
+      return next;
+    });
+    setShowTextToColsBar(false);
+    onNotify(`Текст по столбцам: разбито строк — ${affectedRows} (до ${maxParts} столбцов).`);
   };
 
   const selectedRangeCells = useMemo(() => {
@@ -1265,12 +1370,21 @@ export function OmniExcelEditor({
 
             <button
               type="button"
+              onClick={handleCopyAboveDown}
+              title="Копировать значение/формулу из ячейки сверху (Ctrl+D)"
+              className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap"
+            >
+              <ArrowDownToLine className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>Ctrl+D ↓</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleFillDown}
               title="Протянуть значение/формулу вниз на 4 строки"
               className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap"
             >
-              <ArrowDownToLine className="h-3.5 w-3.5 text-[#107C41]" />
-              <span>Протянуть ↓</span>
+              <span>Протянуть ×4</span>
             </button>
 
             <button
@@ -1551,6 +1665,18 @@ export function OmniExcelEditor({
             </button>
             <button
               type="button"
+              onClick={() => setShowTextToColsBar((v) => !v)}
+              aria-pressed={showTextToColsBar}
+              title="Разделить текст столбца по разделителю на несколько столбцов"
+              className={`inline-flex items-center gap-1 rounded px-2 py-1.5 font-medium ${
+                showTextToColsBar ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <Columns3 className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>Текст по столбцам</span>
+            </button>
+            <button
+              type="button"
               onClick={handleTransposeActiveTable}
               title="Поменять строки и столбцы местами на новом листе"
               className="inline-flex items-center gap-1 rounded px-2 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
@@ -1634,6 +1760,27 @@ export function OmniExcelEditor({
             >
               <Activity className="h-3.5 w-3.5" />
               <span>Спарклайны строк</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const nextLocked = !isActiveSheetProtected;
+                setProtectedSheets((prev) => ({ ...prev, [activeSheet.id]: nextLocked }));
+                onNotify(
+                  nextLocked
+                    ? `Лист «${activeSheet.name}» защищён от случайного редактирования.`
+                    : `Защита листа «${activeSheet.name}» снята.`
+                );
+              }}
+              aria-pressed={isActiveSheetProtected}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                isActiveSheetProtected
+                  ? 'bg-[#FEF2F2] text-[#B91C1C] font-semibold border border-[#FECACA]'
+                  : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              {isActiveSheetProtected ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+              <span>{isActiveSheetProtected ? 'Снять защиту листа' : 'Защита листа'}</span>
             </button>
             <button
               type="button"
@@ -1840,7 +1987,61 @@ export function OmniExcelEditor({
         </div>
       )}
 
-      {/* Formula Bar with Interactive fx Library Button & Live 200+ EN/RU Autocomplete */}
+      {/* Inline Text-to-Columns Bar */}
+      {showTextToColsBar && (
+        <div className="no-print flex flex-wrap items-center gap-2 border-b border-[#CBD5E1] bg-[#F0FDF4] px-3 py-1.5 text-xs">
+          <span className="font-semibold text-[#107C41]">
+            Текст по столбцам (столбец {colIndexToLetter(parseCellRef(selectedCell)?.col ?? 0)}):
+          </span>
+          <div className="flex items-center gap-1">
+            {[
+              { label: 'Запятая (,)', val: ',' },
+              { label: 'Точка с запятой (;)', val: ';' },
+              { label: 'Черта (|)', val: '|' },
+              { label: 'Пробел', val: ' ' },
+              { label: 'Tab', val: '\\t' },
+            ].map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                onClick={() => setSplitDelimiter(opt.val)}
+                className={`rounded border px-2 py-0.5 text-[11px] font-medium ${
+                  splitDelimiter === opt.val
+                    ? 'border-[#107C41] bg-[#107C41] text-white'
+                    : 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F8FAFC]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            value={splitDelimiter}
+            onChange={(e) => setSplitDelimiter(e.target.value)}
+            aria-label="Свой разделитель"
+            placeholder="Свой"
+            className="w-16 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-center font-mono text-xs"
+          />
+          <button
+            type="button"
+            onClick={handleTextToColumns}
+            className="rounded bg-[#107C41] px-2.5 py-1 font-semibold text-white hover:bg-[#0D6534]"
+          >
+            Разделить
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowTextToColsBar(false)}
+            aria-label="Закрыть текст по столбцам"
+            className="ml-auto rounded p-1 text-[#525C6E] hover:bg-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Formula Bar with Interactive fx Library Button & Live 305+ EN/RU Autocomplete */}
       <div className="relative flex items-center gap-2 border-b border-[#D8DDE6] bg-[#F8FAFC] px-3 py-1.5 text-xs">
         <span className="w-16 shrink-0 rounded border border-[#CBD5E1] bg-white px-2 py-1 text-center font-mono text-xs font-semibold text-[#107C41]">
           {rangeAnchor && rangeAnchor !== selectedCell ? `${rangeAnchor}:${selectedCell}` : selectedCell}
@@ -2181,13 +2382,14 @@ export function OmniExcelEditor({
                     setRenamingSheetId(sh.id);
                     setRenameDraft(sh.name);
                   }}
-                  className={`rounded-t px-3 py-1 font-medium transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1 rounded-t px-3 py-1 font-medium transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-white text-[#107C41] font-semibold border border-b-0 border-[#CBD5E1]'
                       : 'text-[#475569] hover:bg-white/60'
                   }`}
                 >
-                  {sh.name}
+                  {protectedSheets[sh.id] && <Lock className="h-3 w-3 text-[#B91C1C]" />}
+                  <span>{sh.name}</span>
                 </button>
               )}
               {active && !isRenaming && (
@@ -2247,6 +2449,12 @@ export function OmniExcelEditor({
           <span>Сетка: {rows}×{cols}</span>
           <span>·</span>
           <span>{EXCEL_FUNCTION_CATALOG.length} формул</span>
+          {isActiveSheetProtected && (
+            <>
+              <span>·</span>
+              <span className="font-semibold text-[#B91C1C]">Лист защищён</span>
+            </>
+          )}
           {showFormulasMode && (
             <>
               <span>·</span>

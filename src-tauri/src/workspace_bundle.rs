@@ -229,3 +229,25 @@ pub fn verify_workspace_integrity(dir: &Path) -> Result<Vec<FileIntegrityEntry>,
     Ok(report)
 }
 
+/// Creates a timestamped ZIP snapshot of the entire OmniOffice workspace inside `dir/.snapshots/`
+/// using atomic write semantics so backups are never partially written.
+pub fn create_backup_snapshot(dir: &Path) -> Result<String, String> {
+    let zip_bytes = export_workspace_bundle_zip(dir)?;
+    let snap_dir = dir.join(".snapshots");
+    fs::create_dir_all(&snap_dir)
+        .map_err(|e| format!("Не удалось создать папку снимков .snapshots: {e}"))?;
+    let unix_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let file_name = format!("omnioffice_snapshot_{unix_secs}.zip");
+    let target = snap_dir.join(&file_name);
+    let tmp = snap_dir.join(format!(".{file_name}.tmp"));
+    fs::write(&tmp, &zip_bytes)
+        .map_err(|e| format!("Ошибка записи снимка «{file_name}»: {e}"))?;
+    fs::rename(&tmp, &target)
+        .map_err(|e| format!("Ошибка финализации снимка «{file_name}»: {e}"))?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+

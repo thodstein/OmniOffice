@@ -8,7 +8,7 @@ import {
   parseXlsxBuffer,
   type ExcelSheetData,
 } from './openXmlCodecs';
-import { evaluateCellValue } from './formulaEngine';
+import { evaluateCellValue, EXCEL_FUNCTION_CATALOG } from './formulaEngine';
 import { BUILTIN_MACROS, runExcelMacro, runWordMacro } from './macroEngine';
 import { OFFICE_TEMPLATES, resolveLiveWordFormulas } from './wordFormulaBridge';
 import {
@@ -470,4 +470,59 @@ test('formulaEngine supports 250+ functions including Dynamic Arrays, Complex, H
   assert.equal(evaluateCellValue('C19', grid), '20');
   assert.equal(evaluateCellValue('C20', grid), 'QA, UX, Dev');
 });
+
+test('formulaEngine supports 300+ functions including LET, SEQUENCE, TAKE/DROP, complex algebra, Gamma, Bessel, and bond duration', () => {
+  assert.ok(EXCEL_FUNCTION_CATALOG.length >= 305, `Expected >= 305 functions, got ${EXCEL_FUNCTION_CATALOG.length}`);
+
+  const grid: Record<string, string> = {
+    A1: 'Alpha',
+    A2: 'Beta',
+    A3: 'Gamma',
+    B1: '10',
+    B2: '20',
+    B3: '30',
+    C1: '=LET(x, 12, y, 5, x * y + 10)',
+    C2: '=SEQUENCE(4, 1, 10, 5)',
+    C3: '=TAKE(A1:A3, 2)',
+    C4: '=DROP(A1:A3, 1)',
+    C5: '=VSTACK(A1:A2, B1:B1)',
+    C6: '=XMATCH("Gamma", A1:A3)',
+    C7: '=IMSUM("1+2i", "3+4i")',
+    C8: '=IMPRODUCT("1+2i", "3+4i")',
+    C9: '=IMDIV("4+2i", "1+i")',
+    C10: '=IMSQRT("3+4i")',
+    C11: '=ROUND(GAMMA(5), 2)',
+    C12: '=ROUND(BESSELJ(1.5, 0), 4)',
+    C13: '=ROUND(NORMSDIST(1.96), 4)',
+    C14: '=ROUND(NORMINV(0.975, 100, 15), 1)',
+    C15: '=ROUND(CONFIDENCE.NORM(0.05, 10, 100), 2)',
+    C16: '=ENCODEURL("Привет мир")',
+    C17: '=ROUND(DURATION("2026-01-01", "2031-01-01", 0.08, 0.09, 2), 2)',
+    C18: '=ROUND(PRICEDISC("2026-01-01", "2026-07-01", 0.06, 100), 2)',
+    C19: '=ISO.CEILING(4.3, 1)',
+    C20: '=ПУСТЬ(a, 7, b, 6, a * b)',
+  };
+
+  assert.equal(evaluateCellValue('C1', grid), '70');
+  assert.equal(evaluateCellValue('C2', grid), '10, 15, 20, 25');
+  assert.equal(evaluateCellValue('C3', grid), 'Alpha, Beta');
+  assert.equal(evaluateCellValue('C4', grid), 'Beta, Gamma');
+  assert.equal(evaluateCellValue('C5', grid), 'Alpha, Beta, 10');
+  assert.equal(evaluateCellValue('C6', grid), '3');
+  assert.equal(evaluateCellValue('C7', grid), '4+6i');
+  assert.equal(evaluateCellValue('C8', grid), '-5+10i');
+  assert.equal(evaluateCellValue('C9', grid), '3-i');
+  assert.equal(evaluateCellValue('C10', grid), '2+i');
+  assert.equal(evaluateCellValue('C11', grid), '24');
+  assert.equal(evaluateCellValue('C12', grid), '0.5118');
+  assert.equal(evaluateCellValue('C13', grid), '0.975');
+  assert.equal(evaluateCellValue('C14', grid), '129.4');
+  assert.equal(evaluateCellValue('C15', grid), '1.96');
+  assert.equal(evaluateCellValue('C16', grid), '%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82%20%D0%BC%D0%B8%D1%80');
+  assert.equal(evaluateCellValue('C17', grid), '4.2');
+  assert.equal(evaluateCellValue('C18', grid), '96.98');
+  assert.equal(evaluateCellValue('C19', grid), '5');
+  assert.equal(evaluateCellValue('C20', grid), '42');
+});
+
 

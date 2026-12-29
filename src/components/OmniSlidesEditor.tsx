@@ -5,12 +5,15 @@ import {
   ArrowRight,
   ArrowUp,
   BarChart3,
+  ClipboardCopy,
+  Clock,
   Columns2,
   Copy,
   Crosshair,
   Download,
   Eraser,
   FileCode2,
+  FileJson,
   FileText,
   GitCommitHorizontal,
   Grid2x2,
@@ -165,7 +168,7 @@ const INITIAL_SLIDES: SlideDocumentItem[] = [
     id: 'sl-2',
     title: 'Ключевые показатели ядра Rust',
     subtitle: 'Производительность и ресурсы на целевых платформах',
-    body: '35–65 МБ | Потребление ОЗУ в простое\n< 400 мс | Холодный старт приложения\n255 формул | Движок OmniExcel (EN + RU)\n3 движка ИИ | Gemini Free + Ollama + Windows AI',
+    body: '35–65 МБ | Потребление ОЗУ в простое\n< 400 мс | Холодный старт приложения\n305 формул | Движок OmniExcel (EN + RU)\n3 движка ИИ | Gemini Free + Ollama + Windows AI',
     notes: 'Обратите внимание аудитории на карточки KPI — каждая строка формата «Значение | Подпись» автоматически строится как блок метрики.',
     layout: 'metrics',
     transition: 'slide',
@@ -220,7 +223,7 @@ const SLIDE_BLUEPRINTS: Array<{
     slide: {
       title: 'Дорожная карта релиза',
       subtitle: 'Ключевые этапы разработки Q1–Q4',
-      body: 'Q1 | Архитектура и ядро Rust\nQ2 | Редакторы Word / Excel / Slides\nQ3 | 255 формул и ИИ Copilot\nQ4 | Релиз Windows .exe и Android .apk',
+      body: 'Q1 | Архитектура и ядро Rust\nQ2 | Редакторы Word / Excel / Slides\nQ3 | 305 формул и ИИ Copilot\nQ4 | Релиз Windows .exe и Android .apk',
       notes: 'Подчеркните последовательность этапов и контрольные точки.',
       layout: 'timeline',
       transition: 'slide',
@@ -256,7 +259,7 @@ const SLIDE_BLUEPRINTS: Array<{
     slide: {
       title: 'Ключевые показатели квартала',
       subtitle: 'Операционные и финансовые метрики',
-      body: '+38% | Рост производительности\n99.9% | Стабильность работы офлайн\n255 | Формул в движке OmniExcel\n0 ₽ | Затраты на сторонние облака',
+      body: '+38% | Рост производительности\n99.9% | Стабильность работы офлайн\n305 | Формул в движке OmniExcel\n0 ₽ | Затраты на сторонние облака',
       notes: 'Уделите внимание экономии бюджета и росту скорости.',
       layout: 'metrics',
       transition: 'zoom',
@@ -316,7 +319,7 @@ const SLIDE_BLUEPRINTS: Array<{
     slide: {
       title: 'Ключевые риски и меры снижения',
       subtitle: 'Оценка вероятности и план митигации',
-      body: 'Риск: рост нагрузки на локальный диск → Мера: атомарная запись и проверка контрольных сумм Rust\nРиск: отсутствие интернета в поездке → Мера: 100% офлайн-режим + локальный ИИ Ollama\nРиск: несовместимость форматов → Мера: строгий стандарт OpenXML (.docx / .xlsx / .pptx)\nРиск: ошибки в формулах → Мера: каталог 255 функций с подсказками и автопроверкой',
+      body: 'Риск: рост нагрузки на локальный диск → Мера: атомарная запись и проверка контрольных сумм Rust\nРиск: отсутствие интернета в поездке → Мера: 100% офлайн-режим + локальный ИИ Ollama\nРиск: несовместимость форматов → Мера: строгий стандарт OpenXML (.docx / .xlsx / .pptx)\nРиск: ошибки в формулах → Мера: каталог 305 функций с подсказками и автопроверкой',
       notes: 'Для каждого риска обозначьте конкретную техническую меру защиты.',
       layout: 'two-col',
       transition: 'fade',
@@ -479,10 +482,15 @@ export function OmniSlidesEditor({
   const [autoPlay, setAutoPlay] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [transitionKey, setTransitionKey] = useState(0);
+  const [showGuides, setShowGuides] = useState(false);
+  const [secPerSlide, setSecPerSlide] = useState<number>(45);
 
   const importPptxInputRef = useRef<HTMLInputElement | null>(null);
+  const importJsonInputRef = useRef<HTMLInputElement | null>(null);
   const insertImageInputRef = useRef<HTMLInputElement | null>(null);
   const presenterStageRef = useRef<HTMLDivElement | null>(null);
+
+  const totalEstimatedSec = slides.length * secPerSlide;
 
   const safeIndex = Math.min(activeIndex, Math.max(0, slides.length - 1));
   const activeSlide = slides[safeIndex] || slides[0];
@@ -729,6 +737,64 @@ export function OmniSlidesEditor({
     onNotify('Сценарий выступления (.txt) экспортирован.');
   };
 
+  const handleCopySlideMarkdown = async () => {
+    if (!activeSlide) return;
+    const md = [
+      `# ${activeSlide.title}`,
+      activeSlide.subtitle ? `### ${activeSlide.subtitle}` : '',
+      '',
+      activeSlide.body,
+      activeSlide.notes?.trim() ? `\n> Заметки докладчика: ${activeSlide.notes.trim()}` : '',
+    ]
+      .filter((line, idx) => line !== '' || idx === 2)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(md);
+      onNotify(`Слайд ${safeIndex + 1} скопирован в буфер как Markdown.`);
+    } catch {
+      downloadBlob(
+        new Blob([md], { type: 'text/markdown;charset=utf-8' }),
+        `slide_${safeIndex + 1}.md`
+      );
+      onNotify(`Слайд ${safeIndex + 1} сохранён как slide_${safeIndex + 1}.md.`);
+    }
+  };
+
+  const handleImportJsonDeck = async (file: File) => {
+    try {
+      const raw = await file.text();
+      const parsed = JSON.parse(raw) as unknown;
+      const arr = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { slides?: unknown[] }).slides)
+          ? (parsed as { slides: unknown[] }).slides
+          : [];
+      const valid: SlideDocumentItem[] = arr
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => ({
+          id: `sl-json-${Date.now()}-${idx}`,
+          title: String(item.title || `Слайд ${idx + 1}`),
+          subtitle: String(item.subtitle || ''),
+          body: String(item.body || ''),
+          notes: String(item.notes || ''),
+          layout: (['title', 'bullets', 'two-col', 'metrics', 'timeline', 'chart'].includes(String(item.layout))
+            ? item.layout
+            : 'bullets') as SlideLayout,
+          transition: 'fade',
+        }));
+      if (valid.length === 0) {
+        onNotify('JSON-файл не содержит корректного массива слайдов.');
+        return;
+      }
+      setDocTitle(file.name.replace(/\.json$/i, ''));
+      setSlides(valid);
+      setActiveIndex(0);
+      onNotify(`Импортирована JSON-презентация «${file.name}» (${valid.length} сл.).`);
+    } catch {
+      onNotify('Ошибка чтения JSON-файла презентации.');
+    }
+  };
+
   const insertBlueprintSlide = (bp: (typeof SLIDE_BLUEPRINTS)[number]) => {
     const newSlide: SlideDocumentItem = {
       ...bp.slide,
@@ -945,6 +1011,17 @@ export function OmniSlidesEditor({
         }}
       />
       <input
+        ref={importJsonInputRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleImportJsonDeck(f);
+          e.target.value = '';
+        }}
+      />
+      <input
         ref={insertImageInputRef}
         type="file"
         accept="image/*"
@@ -1040,6 +1117,22 @@ export function OmniSlidesEditor({
               >
                 <FileText className="h-3.5 w-3.5 text-[#475569]" />
                 <span>Сценарий (.txt)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopySlideMarkdown()}
+                className="inline-flex items-center gap-1.5 rounded border border-[#D8DDE6] bg-white px-2.5 py-1.5 font-medium hover:bg-[#F1F5F9]"
+              >
+                <ClipboardCopy className="h-3.5 w-3.5 text-[#C43E1C]" />
+                <span>Копировать MD</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => importJsonInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded border border-[#D8DDE6] bg-white px-2.5 py-1.5 font-medium hover:bg-[#F1F5F9]"
+              >
+                <FileJson className="h-3.5 w-3.5 text-[#C43E1C]" />
+                <span>Импорт JSON</span>
               </button>
             </>
           )}
@@ -1322,6 +1415,19 @@ export function OmniSlidesEditor({
               >
                 Номера #
               </button>
+              <button
+                type="button"
+                onClick={() => setShowGuides((v) => !v)}
+                aria-pressed={showGuides}
+                className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium ${
+                  showGuides
+                    ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C]'
+                    : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                }`}
+              >
+                <Grid2x2 className="h-3.5 w-3.5" />
+                <span>Сетка 3×3</span>
+              </button>
             </>
           )}
 
@@ -1357,6 +1463,27 @@ export function OmniSlidesEditor({
                 <Sparkles className="h-3.5 w-3.5 text-[#107C41]" />
                 <span>Автопоказ (5 сек)</span>
               </button>
+              <span className="mx-1 h-5 w-px bg-[#D8DDE6]" />
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#475569]">
+                <Clock className="h-3.5 w-3.5 text-[#C43E1C]" /> Темп (сек/слайд):
+              </span>
+              {[15, 30, 45, 60, 90].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => setSecPerSlide(sec)}
+                  className={`rounded border px-2 py-1 font-mono text-[11px] ${
+                    secPerSlide === sec
+                      ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C] font-semibold'
+                      : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  {sec}с
+                </button>
+              ))}
+              <span className="font-mono text-[11px] tabular-nums text-[#475569]">
+                План: ~{formatTimer(totalEstimatedSec)}
+              </span>
             </>
           )}
         </div>
@@ -1553,6 +1680,19 @@ export function OmniSlidesEditor({
                   style={{ backgroundColor: theme.accentHex }}
                 />
 
+                {showGuides && (
+                  <div
+                    aria-hidden="true"
+                    data-testid="slides-rule-of-thirds-grid"
+                    className="pointer-events-none absolute inset-0 z-20"
+                  >
+                    <div className="absolute top-0 bottom-0 left-1/3 border-l border-dashed border-[#C43E1C]/45" />
+                    <div className="absolute top-0 bottom-0 left-2/3 border-l border-dashed border-[#C43E1C]/45" />
+                    <div className="absolute left-0 right-0 top-1/3 border-t border-dashed border-[#C43E1C]/45" />
+                    <div className="absolute left-0 right-0 top-2/3 border-t border-dashed border-[#C43E1C]/45" />
+                  </div>
+                )}
+
                 {activeSlide && (
                   <div
                     className={`flex-1 flex flex-col ${
@@ -1667,9 +1807,12 @@ export function OmniSlidesEditor({
           </span>
           <span>Тема: {theme.name}</span>
           <span>Макет: {activeSlide?.layout || 'bullets'}</span>
+          <span className="font-mono tabular-nums text-[#64748B]">
+            Регламент: ~{formatTimer(totalEstimatedSec)} ({secPerSlide}с/сл.)
+          </span>
         </div>
         <div className="flex items-center gap-3">
-          <span>Формат: OpenXML 16:9 (.pptx)</span>
+          <span>Формат: OpenXML {aspectRatio} (.pptx)</span>
           <button
             type="button"
             onClick={() => setPresenting(true)}
@@ -1695,8 +1838,12 @@ export function OmniSlidesEditor({
               <span className="tabular-nums text-white/75">
                 Слайд {safeIndex + 1} / {slides.length}
               </span>
-              <span className="tabular-nums text-[#38BDF8] font-mono">
-                {formatTimer(elapsedSec)}
+              <span
+                className={`tabular-nums font-mono ${
+                  elapsedSec > totalEstimatedSec ? 'text-[#F87171] font-semibold' : 'text-[#38BDF8]'
+                }`}
+              >
+                {formatTimer(elapsedSec)} / {formatTimer(totalEstimatedSec)}
               </span>
             </div>
 
