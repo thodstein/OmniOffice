@@ -30,6 +30,8 @@ import {
   FileDown,
   FilePlus2,
   FileSignature,
+  FileText,
+  GitCompareArrows,
   Hash,
   Heading1,
   Heading2,
@@ -47,8 +49,10 @@ import {
   Mic,
   MicOff,
   Minus,
+  Network,
   Paintbrush,
   Printer,
+  QrCode,
   Quote,
   Redo2,
   RotateCcw,
@@ -74,8 +78,21 @@ import {
   X,
 } from 'lucide-react';
 import { KatexFormula } from './KatexFormula';
+import {
+  MermaidDiagram,
+  MERMAID_SMARTART_PRESETS,
+  renderMermaidToPngDataUrl,
+} from './MermaidDiagram';
 import { isNativeTauriRuntime, saveNativeDocument } from '../services/nativeBridge';
+import { synthesizeGeminiSpeech } from '../services/aiCopilotService';
 import { buildRichDocxBlob, parseDocxToRichHtml, plainTextToRichHtml } from '../utils/richDocxCodec';
+import { buildNativePdfBlob } from '../utils/pdfDonorEngine';
+import {
+  computeWordRedlineDiff,
+  generateQrCodeDataUrl,
+  markdownToWordHtml,
+  wordHtmlToMarkdown,
+} from '../utils/wordDiffDonor';
 import { computeLineDiff } from '../utils/versionDiff';
 import { computeWordReadability } from '../utils/wordAnalytics';
 
@@ -383,6 +400,14 @@ export function OmniWordEditor({
   } | null>(null);
   const [showEquationBar, setShowEquationBar] = useState(false);
   const [equationLatex, setEquationLatex] = useState('x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}');
+  const [showSmartArtBar, setShowSmartArtBar] = useState(false);
+  const [smartArtCode, setSmartArtCode] = useState(MERMAID_SMARTART_PRESETS[0].code);
+  const [showQrBar, setShowQrBar] = useState(false);
+  const [qrPayload, setQrPayload] = useState('https://omnioffice.local/docs');
+  const [showRedlineBar, setShowRedlineBar] = useState(false);
+  const [redlineBaseline, setRedlineBaseline] = useState('');
+  const [isTtsLoading, setIsTtsLoading] = useState(false);
+  const [ttsAudioUrl, setTtsAudioUrl] = useState<string | null>(null);
   const [dropCapEnabled, setDropCapEnabled] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
   const [autoCorrectEnabled, setAutoCorrectEnabled] = useState(true);
@@ -602,9 +627,73 @@ export function OmniWordEditor({
   const handleExportMarkdown = () => {
     if (!editor) return;
     const cleanName = title.replace(/\.docx$/i, '') + '.md';
-    const md = htmlToMarkdown(editor.getHTML());
+    const md = wordHtmlToMarkdown(editor.getHTML()) || htmlToMarkdown(editor.getHTML());
     triggerDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), cleanName);
-    onNotify(`Экспортирован Markdown-документ «${cleanName}».`);
+    onNotify(`Экспортирован Markdown-документ «${cleanName}» (Turndown).`);
+  };
+
+  const handleExportNativePdf = async () => {
+    if (!editor) return;
+    try {
+      const cleanName = title.replace(/\.docx$/i, '') + '.pdf';
+      const blob = await buildNativePdfBlob({
+        title: title.replace(/\.docx$/i, ''),
+        plainText: editor.getText(),
+        watermark: watermarkText,
+        footerText: footerText || 'OmniOffice (Rust + pdf-lib)',
+      });
+      triggerDownload(blob, cleanName);
+      onNotify(`Создан и скачан нативный PDF «${cleanName}» (pdf-lib).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Не удалось сформировать PDF.');
+    }
+  };
+
+  const handleInsertSmartArt = async () => {
+    if (!editor || !smartArtCode.trim()) return;
+    try {
+      const pngUrl = await renderMermaidToPngDataUrl(smartArtCode, 'word-smartart');
+      editor.chain().focus().setImage({ src: pngUrl, alt: 'SmartArt диаграмма (Mermaid)' }).run();
+      setShowSmartArtBar(false);
+      onNotify('Диаграмма SmartArt (Mermaid) вставлена в документ Word.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Проверьте синтаксис Mermaid-схемы.');
+    }
+  };
+
+  const handleInsertQrCode = async () => {
+    if (!editor || !qrPayload.trim()) return;
+    try {
+      const qrDataUrl = await generateQrCodeDataUrl(qrPayload);
+      editor
+        .chain()
+        .focus()
+        .setImage({ src: qrDataUrl, alt: `QR: ${qrPayload.trim()}` })
+        .run();
+      setShowQrBar(false);
+      onNotify(`QR-код для «${qrPayload.trim().slice(0, 40)}» вставлен в документ.`);
+    } catch {
+      onNotify('Не удалось сгенерировать QR-код.');
+    }
+  };
+
+  const handleGeminiNeuralTts = async () => {
+    if (!editor || isTtsLoading) return;
+    const text = editor.getText().trim();
+    if (!text) {
+      onNotify('Документ пуст — нечего озвучивать.');
+      return;
+    }
+    setIsTtsLoading(true);
+    try {
+      const res = await synthesizeGeminiSpeech({ text: text.slice(0, 1800), voice: 'Kore' });
+      setTtsAudioUrl(res.audioDataUrl);
+      onNotify('Готова нейроозвучка документа (Gemini 3.8 TTS).');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Ошибка нейроозвучки Gemini TTS.');
+    } finally {
+      setIsTtsLoading(false);
+    }
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -612,11 +701,17 @@ export function OmniWordEditor({
     e.target.value = '';
     if (!file || !editor) return;
     try {
-      if (file.name.toLowerCase().endsWith('.docx')) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.docx')) {
         const html = await parseDocxToRichHtml(await file.arrayBuffer());
         editor.commands.setContent(html);
         setTitle(file.name);
-        onNotify(`Импортирован документ Word «${file.name}».`);
+        onNotify(`Импортирован документ Word «${file.name}» (Mammoth.js).`);
+      } else if (lower.endsWith('.md')) {
+        const mdText = await file.text();
+        editor.commands.setContent(markdownToWordHtml(mdText));
+        setTitle(file.name.replace(/\.md$/i, '.docx'));
+        onNotify(`Импортирован Markdown «${file.name}» с форматированием (marked).`);
       } else {
         const txt = await file.text();
         editor.commands.setContent(plainTextToRichHtml(txt));
@@ -947,11 +1042,19 @@ export function OmniWordEditor({
                 </button>
                 <button
                   type="button"
+                  onClick={() => void handleExportNativePdf()}
+                  className="inline-flex items-center gap-1.5 rounded bg-[#FEF2F2] px-2.5 py-1.5 font-semibold text-[#B91C1C] hover:bg-[#FEE2E2] whitespace-nowrap shrink-0"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>Скачать .pdf</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => window.print()}
                   className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
                 >
                   <Printer className="h-3.5 w-3.5" />
-                  <span>Печать / PDF</span>
+                  <span>Печать</span>
                 </button>
                 <div className="h-5 w-px bg-[#E2E5EC]" />
                 <span className="text-[11px] text-[#525C6E]">Шаблоны:</span>
@@ -1471,6 +1574,28 @@ export function OmniWordEditor({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setShowSmartArtBar((v) => !v)}
+                  aria-pressed={showSmartArtBar}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 ${
+                    showSmartArtBar ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <Network className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>SmartArt (Mermaid)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowQrBar((v) => !v)}
+                  aria-pressed={showQrBar}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 ${
+                    showQrBar ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <QrCode className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>QR-код</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowSlashBar((v) => !v)}
                   aria-pressed={showSlashBar}
                   className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 ${
@@ -1789,6 +1914,33 @@ export function OmniWordEditor({
                 >
                   {isSpeaking ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
                   <span>{isSpeaking ? 'Стоп озвучки' : 'Озвучить'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleGeminiNeuralTts()}
+                  disabled={isTtsLoading}
+                  className="inline-flex items-center gap-1.5 rounded bg-[#EFF6FF] px-2.5 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE] disabled:opacity-55 whitespace-nowrap"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{isTtsLoading ? 'Синтез речи...' : 'Озвучка ИИ (Gemini TTS)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!redlineBaseline && snapshots[0]?.plainText) {
+                      setRedlineBaseline(snapshots[0].plainText);
+                    } else if (!redlineBaseline) {
+                      setRedlineBaseline(editor.getText());
+                    }
+                    setShowRedlineBar((v) => !v);
+                  }}
+                  aria-pressed={showRedlineBar}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium whitespace-nowrap ${
+                    showRedlineBar ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <GitCompareArrows className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Сравнить (Redline)</span>
                 </button>
                 <button
                   type="button"
@@ -2186,6 +2338,166 @@ export function OmniWordEditor({
               </button>
             </div>
           )}
+
+          {/* SmartArt (Mermaid Open-Source Donor) Builder Bar */}
+          {showSmartArtBar && (
+            <div className="no-print border-b border-[#E2E5EC] bg-[#F8FAFC] px-4 py-3 text-xs space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-[#185ABD]">SmartArt-диаграмма (Mermaid):</span>
+                  {MERMAID_SMARTART_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setSmartArtCode(preset.code)}
+                      className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#334155] hover:border-[#185ABD] hover:text-[#185ABD]"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSmartArtBar(false)}
+                  aria-label="Закрыть SmartArt"
+                  className="rounded p-1 text-[#525C6E] hover:bg-[#E2E5EC]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div className="space-y-1.5">
+                  <textarea
+                    value={smartArtCode}
+                    onChange={(e) => setSmartArtCode(e.target.value)}
+                    rows={6}
+                    aria-label="Код диаграммы Mermaid SmartArt"
+                    className="w-full rounded border border-[#CBD5E1] bg-white p-2 font-mono text-[11px] text-[#1E2430] focus:border-[#185ABD] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleInsertSmartArt()}
+                    className="inline-flex items-center gap-1.5 rounded bg-[#185ABD] px-3 py-1.5 font-semibold text-white hover:bg-[#144A9C]"
+                  >
+                    <Network className="h-3.5 w-3.5" />
+                    <span>Вставить диаграмму в Word</span>
+                  </button>
+                </div>
+                <MermaidDiagram code={smartArtCode} />
+              </div>
+            </div>
+          )}
+
+          {/* QR Code Builder Bar */}
+          {showQrBar && (
+            <div className="no-print flex flex-wrap items-center gap-2 border-b border-[#E2E5EC] bg-[#F8FAFC] px-4 py-2 text-xs">
+              <QrCode className="h-4 w-4 text-[#185ABD]" />
+              <span className="font-semibold text-[#1E2430]">QR-код (ссылка / контакты / реквизиты):</span>
+              <input
+                type="text"
+                value={qrPayload}
+                onChange={(e) => setQrPayload(e.target.value)}
+                placeholder="https://... или текст"
+                className="w-64 rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => void handleInsertQrCode()}
+                className="rounded bg-[#185ABD] px-3 py-1 font-semibold text-white hover:bg-[#144A9C]"
+              >
+                Вставить QR в документ
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowQrBar(false)}
+                aria-label="Закрыть QR-код"
+                className="ml-auto rounded p-1 text-[#525C6E] hover:bg-[#E2E5EC]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Gemini Neural TTS Player Strip */}
+          {ttsAudioUrl && (
+            <div className="no-print flex flex-wrap items-center gap-3 border-b border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2 text-xs">
+              <span className="font-semibold text-[#185ABD]">Нейроозвучка Gemini 3.8 TTS:</span>
+              <audio controls autoPlay src={ttsAudioUrl} className="h-8 max-w-xs" />
+              <a
+                href={ttsAudioUrl}
+                download={`${title.replace(/\.docx$/i, '')}_tts.wav`}
+                className="rounded border border-[#185ABD] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#185ABD] hover:bg-[#DBEAFE]"
+              >
+                Скачать .wav
+              </a>
+              <button
+                type="button"
+                onClick={() => setTtsAudioUrl(null)}
+                aria-label="Закрыть плеер озвучки"
+                className="ml-auto rounded p-1 text-[#185ABD] hover:bg-[#DBEAFE]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* MS Word Redline Document Comparison (word-level diff) */}
+          {showRedlineBar && (() => {
+            const diffResult = computeWordRedlineDiff(redlineBaseline, editor.getText());
+            return (
+              <div className="no-print border-b border-[#E2E5EC] bg-[#F8FAFC] px-4 py-3 text-xs space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-[#185ABD]">Сравнение редакций (Redline Diff):</span>
+                    <span className="font-mono text-[11px] text-[#15803D]">+{diffResult.addedWords} слов</span>
+                    <span className="font-mono text-[11px] text-[#DC2626]">−{diffResult.removedWords} слов</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRedlineBaseline(editor.getText());
+                        onNotify('Текущий текст зафиксирован как базовая редакция для сравнения.');
+                      }}
+                      className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#334155] hover:bg-[#F1F5F9]"
+                    >
+                      Зафиксировать текущий как эталон
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowRedlineBar(false)}
+                    aria-label="Закрыть сравнение"
+                    className="rounded p-1 text-[#525C6E] hover:bg-[#E2E5EC]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <textarea
+                    value={redlineBaseline}
+                    onChange={(e) => setRedlineBaseline(e.target.value)}
+                    rows={4}
+                    placeholder="Вставьте исходную версию документа для пословного сравнения..."
+                    className="w-full rounded border border-[#CBD5E1] bg-white p-2 text-xs text-[#1E2430]"
+                  />
+                  <div className="max-h-32 overflow-y-auto rounded border border-[#CBD5E1] bg-white p-2.5 leading-relaxed">
+                    {diffResult.parts.map((part, idx) =>
+                      part.added ? (
+                        <ins key={idx} className="bg-[#DCFCE7] text-[#166534] no-underline px-0.5 rounded">
+                          {part.value}
+                        </ins>
+                      ) : part.removed ? (
+                        <del key={idx} className="bg-[#FEE2E2] text-[#991B1B] px-0.5 rounded">
+                          {part.value}
+                        </del>
+                      ) : (
+                        <span key={idx}>{part.value}</span>
+                      )
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </>
       )}
 

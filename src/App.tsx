@@ -1181,6 +1181,24 @@ export default function App() {
                 onAskAiAboutCell={(prompt) => triggerAiPrompt('excel', prompt)}
                 onSendTableToWord={handleSendTableToWord}
                 onSendKpiToSlides={handleSendKpiToSlides}
+                onSendChartImageToSlides={(pngDataUrl, chartTitle) => {
+                  setIncomingSlideAppend({
+                    id: `excel-chart-${Date.now()}`,
+                    slide: {
+                      id: `sl-chart-${Date.now()}`,
+                      title: chartTitle,
+                      subtitle: 'Интерактивный график Chart.js из OmniExcel',
+                      body: '• Построено на основе расчётных данных книги OmniExcel\n• Экспортировано в высоком разрешении PNG для показа и .pptx',
+                      notes: `График «${chartTitle}» создан движком Chart.js в OmniExcel.`,
+                      layout: 'bullets',
+                      transition: 'fade',
+                      imageDataUrl: pngDataUrl,
+                    },
+                  });
+                  setOfficeMode('powerpoint');
+                  setSection('office');
+                  showToast('График Chart.js вставлен на новый слайд PowerPoint.');
+                }}
                 onChangeState={handleExcelStateChange}
                 onNotify={showToast}
               />

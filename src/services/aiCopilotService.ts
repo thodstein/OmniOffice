@@ -20,13 +20,20 @@ export interface AiCopilotSettings {
   autoFallbackToGemini: boolean;
 }
 
+export interface AiWebSource {
+  url: string;
+  title?: string;
+}
+
 export interface AiChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   providerLabel?: string;
+  sources?: AiWebSource[];
   extractedFormula?: string;
   extractedTable?: string[][];
+  extractedMermaid?: string;
   extractedSlide?: { title: string; subtitle: string; body: string; notes: string };
   extractedDeck?: SlideDocumentItem[];
 }
@@ -284,6 +291,16 @@ export function extractSlideFromAnswer(
   };
 }
 
+export function extractMermaidFromAnswer(text: string): string | undefined {
+  const block = /```mermaid\s*([\s\S]*?)```/i.exec(text)?.[1]?.trim();
+  if (block && block.length >= 10) return block;
+  const trimmed = text.trim();
+  if (/^(graph|flowchart|sequenceDiagram|gantt|pie|mindmap|classDiagram|stateDiagram)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
 export async function runOfficeAiAssist(params: {
   settings: AiCopilotSettings;
   mode: 'word' | 'excel' | 'powerpoint';
@@ -291,8 +308,9 @@ export async function runOfficeAiAssist(params: {
   prompt: string;
   documentContext: string;
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
-}): Promise<{ answer: string; providerLabel: string }> {
-  const { settings, mode, action, prompt, documentContext, history } = params;
+  useWebSearch?: boolean;
+}): Promise<{ answer: string; providerLabel: string; sources?: AiWebSource[] }> {
+  const { settings, mode, action, prompt, documentContext, history, useWebSearch = false } = params;
 
   const callGeminiServer = async () => {
     const res = await fetch('/api/ai/office-assist', {
@@ -305,15 +323,22 @@ export async function runOfficeAiAssist(params: {
         documentContext,
         model: settings.geminiModel,
         history,
+        useWebSearch,
       }),
     });
-    const data = (await res.json()) as { answer?: string; error?: string; model?: string };
+    const data = (await res.json()) as {
+      answer?: string;
+      error?: string;
+      model?: string;
+      sources?: AiWebSource[];
+    };
     if (!res.ok || !data.answer) {
       throw new Error(data.error || 'Не удалось получить ответ от Gemini.');
     }
     return {
       answer: data.answer,
-      providerLabel: `Gemini Free Tier (${data.model || settings.geminiModel})`,
+      providerLabel: `Gemini Free Tier (${data.model || settings.geminiModel})${useWebSearch ? ' + Поиск' : ''}`,
+      sources: data.sources || [],
     };
   };
 
@@ -372,6 +397,157 @@ export async function runOfficeAiAssist(params: {
     }
     throw winErr;
   }
+}
+
+export async function runOfficeAiAssistStream(params: {
+  settings: AiCopilotSettings;
+  mode: 'word' | 'excel' | 'powerpoint';
+  action: string;
+  prompt: string;
+  documentContext: string;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  useWebSearch?: boolean;
+  onDelta: (accumulatedText: string) => void;
+}): Promise<{ answer: string; providerLabel: string; sources?: AiWebSource[] }> {
+  // Local AI & Windows AI use direct request path
+  if (params.settings.provider !== 'gemini-free') {
+    const res = await runOfficeAiAssist(params);
+    params.onDelta(res.answer);
+    return res;
+  }
+
+  const res = await fetch('/api/ai/office-assist-stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: params.mode,
+      action: params.action,
+      prompt: params.prompt,
+      documentContext: params.documentContext,
+      model: params.settings.geminiModel,
+      history: params.history,
+      useWebSearch: Boolean(params.useWebSearch),
+    }),
+  });
+
+  if (!res.ok || !res.body) {
+    const fallback = await runOfficeAiAssist(params);
+    params.onDelta(fallback.answer);
+    return fallback;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let accumulated = '';
+  let sources: AiWebSource[] = [];
+  let usedModel = params.settings.geminiModel;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const events = buffer.split('\n\n');
+    buffer = events.pop() ?? '';
+    for (const rawEvt of events) {
+      const dataLine = rawEvt
+        .split('\n')
+        .find((l) => l.startsWith('data: '));
+      if (!dataLine) continue;
+      try {
+        const parsed = JSON.parse(dataLine.slice(6)) as {
+          type?: string;
+          text?: string;
+          answer?: string;
+          model?: string;
+          sources?: AiWebSource[];
+          error?: string;
+        };
+        if (parsed.type === 'delta' && parsed.text) {
+          accumulated += parsed.text;
+          params.onDelta(accumulated);
+        } else if (parsed.type === 'done') {
+          if (parsed.answer) accumulated = parsed.answer;
+          if (parsed.model) usedModel = parsed.model as typeof usedModel;
+          if (Array.isArray(parsed.sources)) sources = parsed.sources;
+        } else if (parsed.type === 'error') {
+          throw new Error(parsed.error || 'Ошибка потоковой генерации Gemini.');
+        }
+      } catch (e) {
+        if (e instanceof Error && !e.message.includes('JSON')) throw e;
+      }
+    }
+  }
+
+  return {
+    answer: accumulated.trim(),
+    providerLabel: `Gemini Free Tier (${usedModel})${params.useWebSearch ? ' + Поиск' : ''}`,
+    sources,
+  };
+}
+
+export async function runVisionOcrAssist(params: {
+  imageBase64: string;
+  mimeType: string;
+  targetMode: 'word' | 'excel' | 'powerpoint';
+  instruction?: string;
+}): Promise<{ answer: string; providerLabel: string }> {
+  const res = await fetch('/api/ai/vision-ocr', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as { answer?: string; error?: string; model?: string };
+  if (!res.ok || !data.answer) {
+    throw new Error(data.error || 'Ошибка распознавания изображения.');
+  }
+  return {
+    answer: data.answer,
+    providerLabel: `Gemini Vision OCR (${data.model || 'gemini-helium'})`,
+  };
+}
+
+export async function synthesizeGeminiSpeech(params: {
+  text: string;
+  voice?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+  style?: string;
+}): Promise<{ audioDataUrl: string; audioBase64: string; mimeType: string }> {
+  const res = await fetch('/api/ai/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as {
+    audioBase64?: string;
+    mimeType?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.audioBase64) {
+    throw new Error(data.error || 'Не удалось синтезировать речь через Gemini TTS.');
+  }
+  const mime = data.mimeType || 'audio/wav';
+  return {
+    audioBase64: data.audioBase64,
+    mimeType: mime,
+    audioDataUrl: `data:${mime};base64,${data.audioBase64}`,
+  };
+}
+
+export async function transcribeAudioWithGemini(params: {
+  audioBase64: string;
+  mimeType: string;
+  instruction?: string;
+}): Promise<{ transcript: string }> {
+  const res = await fetch('/api/ai/transcribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as { transcript?: string; error?: string };
+  if (!res.ok || !data.transcript) {
+    throw new Error(data.error || 'Не удалось расшифровать аудиозапись.');
+  }
+  return { transcript: data.transcript };
 }
 
 export async function handoffToWindowsCopilotApp(promptWithContext: string): Promise<string> {

@@ -11,17 +11,65 @@ const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
 const app = express();
-app.use(express.json({ limit: '6mb' }));
+app.use(express.json({ limit: '16mb' }));
+
+let sharedAiClient: GoogleGenAI | null = null;
+let sharedAudioAiClient: GoogleGenAI | null = null;
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error('Не задан GEMINI_API_KEY в настройках окружения.');
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
+  if (!sharedAiClient) {
+    sharedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return sharedAiClient;
+}
+
+function getAudioAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('Не задан GEMINI_API_KEY в настройках окружения.');
+  }
+  if (!sharedAudioAiClient) {
+    sharedAudioAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return sharedAudioAiClient;
+}
+
+function extractCitationSources(
+  steps: unknown
+): Array<{ url: string; title?: string }> {
+  const seen = new Set<string>();
+  const sources: Array<{ url: string; title?: string }> = [];
+  if (!Array.isArray(steps)) return sources;
+  for (const step of steps as Array<{
+    type?: string;
+    content?: Array<{
+      type?: string;
+      annotations?: Array<{ type?: string; url?: string; title?: string }>;
+    }>;
+  }>) {
+    if (step?.type !== 'model_output') continue;
+    for (const block of step.content ?? []) {
+      if (block?.type !== 'text') continue;
+      for (const ann of block.annotations ?? []) {
+        if (ann?.type === 'url_citation' && ann.url && !seen.has(ann.url)) {
+          seen.add(ann.url);
+          sources.push({ url: ann.url, title: ann.title });
+        }
+      }
+    }
+  }
+  return sources;
 }
 
 function formatGeminiError(err: unknown): { status: number; message: string } {
@@ -130,6 +178,7 @@ app.post('/api/ai/office-assist', async (req, res) => {
       documentContext = '',
       model = 'gemini-helium',
       history = [],
+      useWebSearch = false,
     } = req.body as {
       mode?: 'word' | 'excel' | 'powerpoint';
       action?: string;
@@ -137,6 +186,7 @@ app.post('/api/ai/office-assist', async (req, res) => {
       documentContext?: string;
       model?: string;
       history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+      useWebSearch?: boolean;
     };
 
     if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
@@ -149,11 +199,11 @@ app.post('/api/ai/office-assist', async (req, res) => {
     const trimmedContext = typeof documentContext === 'string' ? documentContext.slice(0, 14000) : '';
 
     const systemInstructionMap: Record<string, string> = {
-      word: 'Ты встроенный ИИ-ассистент OmniWord (аналог Microsoft 365 Copilot). Отвечай на русском языке (если пользователь не попросил перевод). Если просят отредактировать, продолжить, резюмировать или создать раздел/таблицу — выдавай чистый, готовый к вставке текст или простой HTML (h2, p, ul/li, table) без markdown-ограждений ```.',
+      word: 'Ты встроенный ИИ-ассистент OmniWord (аналог Microsoft 365 Copilot). Отвечай на русском языке (если пользователь не попросил перевод). Если просят отредактировать, продолжить, резюмировать или создать раздел/таблицу — выдавай чистый, готовый к вставке текст или простой HTML (h2, p, ul/li, table) без markdown-ограждений ```. Если просят диаграмму Mermaid SmartArt — верни блок ```mermaid ... ```.',
       excel:
-        'Ты встроенный ИИ-аналитик OmniExcel (поддерживает 450+ формул Excel на базе HyperFormula + Excel 365 EN/RU: SUM/СУММ, SUMIFS, XLOOKUP/ПРОСМОТРX, XMATCH, LET/ПУСТЬ, SEQUENCE, TAKE, DROP, VSTACK, UNIQUE/УНИК, SORT/СОРТ, FILTER/ФИЛЬТР, VLOOKUP/ВПР, INDEX, MATCH, PMT/ПЛТ, XNPV, XIRR, MDETERM, MMULT, SLOPE, INTERCEPT, FORECAST, CORREL, T.DIST, BINOM.DIST, POISSON.DIST, DATEDIF, YEARFRAC, ERF, BITAND, ROMAN, CONVERT, TEXTSPLIT, WORKDAY и др.). Если пользователь просит формулу — верни на первой строке точную формулу, начинающуюся с "=", а ниже краткое пояснение на русском. Если просят создать таблицу — верни чистую Markdown-таблицу с разделителем "|".',
+        'Ты встроенный ИИ-аналитик OmniExcel (поддерживает 459 формул Excel на базе HyperFormula + Excel 365 EN/RU: SUM/СУММ, SUMIFS, XLOOKUP/ПРОСМОТРX, XMATCH, LET/ПУСТЬ, SEQUENCE, TAKE, DROP, VSTACK, UNIQUE/УНИК, SORT/СОРТ, FILTER/ФИЛЬТР, VLOOKUP/ВПР, INDEX, MATCH, PMT/ПЛТ, XNPV, XIRR, SLOPE, RSQ, FORECAST, CORREL, T.DIST, BINOM.DIST, POISSON.DIST, DATEDIF, YEARFRAC, EFFECT, ERF, BITAND, ROMAN, CONVERT, TEXTSPLIT, WORKDAY и др.). Если пользователь просит формулу — верни на первой строке точную формулу, начинающуюся с "=", а ниже краткое пояснение на русском. Если просят создать таблицу — верни чистую Markdown-таблицу с разделителем "|".',
       powerpoint:
-        'Ты встроенный ИИ-дизайнер презентаций OmniSlides. Если просят создать презентацию из нескольких слайдов в JSON — верни валидный JSON-массив объектов {"title","subtitle","body","layout","notes"} (layout: "title" | "bullets" | "metrics" | "table" | "timeline" | "chart"). Для макета "table" пиши строки таблицы через "|". Если просят создать один слайд — верни 4 блока с метками:\nЗАГОЛОВОК: ...\nПОДЗАГОЛОВОК: ...\nТЕЗИСЫ:\n• ...\n• ...\n• ...\nЗАМЕТКИ: ...',
+        'Ты встроенный ИИ-дизайнер презентаций OmniSlides. Если просят создать презентацию из нескольких слайдов в JSON — верни валидный JSON-массив объектов {"title","subtitle","body","layout","notes"} (layout: "title" | "bullets" | "metrics" | "table" | "timeline" | "chart"). Для макета "table" пиши строки таблицы через "|". Если просят диаграмму SmartArt Mermaid — верни блок ```mermaid ... ```. Если просят создать один слайд — верни 4 блока с метками:\nЗАГОЛОВОК: ...\nПОДЗАГОЛОВОК: ...\nТЕЗИСЫ:\n• ...\n• ...\n• ...\nЗАМЕТКИ: ...',
     };
 
     const historyText = Array.isArray(history)
@@ -176,6 +226,7 @@ app.post('/api/ai/office-assist', async (req, res) => {
       model: safeModel,
       input: fullPrompt,
       system_instruction: systemInstructionMap[mode] || systemInstructionMap.word,
+      ...(useWebSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
       generation_config: {
         thinking_level: safeModel === 'gemini-helium' ? 'low' : 'minimal',
       },
@@ -188,10 +239,308 @@ app.post('/api/ai/office-assist', async (req, res) => {
       return;
     }
 
+    const sources = useWebSearch ? extractCitationSources(interaction.steps) : [];
+
     res.json({
       answer,
       provider: 'gemini-free',
       model: safeModel,
+      sources,
+    });
+  } catch (err) {
+    const formatted = formatGeminiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.post('/api/ai/office-assist-stream', async (req, res) => {
+  try {
+    const {
+      mode = 'word',
+      action = 'chat',
+      prompt = '',
+      documentContext = '',
+      model = 'gemini-helium',
+      history = [],
+      useWebSearch = false,
+    } = req.body as {
+      mode?: 'word' | 'excel' | 'powerpoint';
+      action?: string;
+      prompt?: string;
+      documentContext?: string;
+      model?: string;
+      history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+      useWebSearch?: boolean;
+    };
+
+    if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
+      res.status(400).json({ error: 'Введите запрос для ИИ-ассистента OmniOffice.' });
+      return;
+    }
+
+    const ai = getAiClient();
+    const safeModel = ALLOWED_FREE_GEMINI_MODELS.has(model) ? model : 'gemini-helium';
+    const trimmedContext = typeof documentContext === 'string' ? documentContext.slice(0, 14000) : '';
+
+    const systemInstructionMap: Record<string, string> = {
+      word: 'Ты встроенный ИИ-ассистент OmniWord (аналог Microsoft 365 Copilot). Отвечай на русском языке (если пользователь не попросил перевод). Если просят отредактировать, продолжить, резюмировать или создать раздел/таблицу — выдавай чистый, готовый к вставке текст или простой HTML (h2, p, ul/li, table) без markdown-ограждений ```. Если просят диаграмму Mermaid SmartArt — верни блок ```mermaid ... ```.',
+      excel:
+        'Ты встроенный ИИ-аналитик OmniExcel (459 формул HyperFormula + Excel 365 EN/RU). Если просят формулу — верни на первой строке точную формулу, начинающуюся с "=", а ниже краткое пояснение. Если просят таблицу — верни чистую Markdown-таблицу с разделителем "|".',
+      powerpoint:
+        'Ты встроенный ИИ-дизайнер презентаций OmniSlides. Если просят презентацию в JSON — верни валидный JSON-массив [{"title","subtitle","body","layout","notes"}] (layout: "title" | "bullets" | "metrics" | "table" | "timeline" | "chart"). Для SmartArt верни блок ```mermaid ... ```. Для одного слайда: ЗАГОЛОВОК / ПОДЗАГОЛОВОК / ТЕЗИСЫ / ЗАМЕТКИ.',
+    };
+
+    const historyText = Array.isArray(history)
+      ? history
+          .slice(-6)
+          .map((h) => `${h.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${String(h.text || '').slice(0, 1200)}`)
+          .join('\n')
+      : '';
+
+    const fullPrompt = [
+      `Активный модуль: ${mode.toUpperCase()} | Режим: ${action}`,
+      trimmedContext ? `Текущее содержимое документа:\n${trimmedContext}` : '',
+      historyText ? `История диалога:\n${historyText}` : '',
+      `Запрос пользователя:\n${prompt.trim().slice(0, 4000)}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n---\n\n');
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const stream = await ai.interactions.create({
+      model: safeModel,
+      input: fullPrompt,
+      system_instruction: systemInstructionMap[mode] || systemInstructionMap.word,
+      ...(useWebSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
+      generation_config: {
+        thinking_level: safeModel === 'gemini-helium' ? 'low' : 'minimal',
+      },
+      stream: true,
+      store: false,
+    });
+
+    let fullText = '';
+    let finalSteps: unknown = undefined;
+
+    for await (const event of stream) {
+      if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+        fullText += event.delta.text;
+        res.write(`data: ${JSON.stringify({ type: 'delta', text: event.delta.text })}\n\n`);
+      } else if (event.event_type === 'interaction.completed') {
+        finalSteps = (event as { interaction?: { steps?: unknown } }).interaction?.steps;
+      }
+    }
+
+    const sources = useWebSearch ? extractCitationSources(finalSteps) : [];
+    res.write(
+      `data: ${JSON.stringify({
+        type: 'done',
+        answer: fullText.trim(),
+        model: safeModel,
+        sources,
+      })}\n\n`
+    );
+    res.end();
+  } catch (err) {
+    const formatted = formatGeminiError(err);
+    if (!res.headersSent) {
+      res.status(formatted.status).json({ error: formatted.message });
+    } else {
+      res.write(`data: ${JSON.stringify({ type: 'error', error: formatted.message })}\n\n`);
+      res.end();
+    }
+  }
+});
+
+app.post('/api/ai/vision-ocr', async (req, res) => {
+  try {
+    const {
+      imageBase64 = '',
+      mimeType = 'image/png',
+      targetMode = 'word',
+      instruction = '',
+    } = req.body as {
+      imageBase64?: string;
+      mimeType?: string;
+      targetMode?: 'word' | 'excel' | 'powerpoint';
+      instruction?: string;
+    };
+
+    const cleanBase64 = imageBase64.replace(/^data:[^;]+;base64,/, '').trim();
+    if (!cleanBase64) {
+      res.status(400).json({ error: 'Загрузите изображение, скан или фото таблицы для распознавания.' });
+      return;
+    }
+
+    const safeMime = /^image\/(png|jpeg|jpg|webp|gif)$/i.test(mimeType)
+      ? mimeType === 'image/jpg'
+        ? 'image/jpeg'
+        : mimeType
+      : 'image/png';
+
+    const promptByMode =
+      targetMode === 'excel'
+        ? 'Распознай таблицу, чек или цифры с изображения максимально точно. Верни чистую Markdown-таблицу с разделителем "|" (первая строка — заголовки столбцов, числа без лишних текстовых суффиксов, чтобы их можно было сразу импортировать в Excel).'
+        : targetMode === 'powerpoint'
+          ? 'Преобразуй содержание изображения в готовый слайд презентации в формате:\nЗАГОЛОВОК: ...\nПОДЗАГОЛОВОК: ...\nТЕЗИСЫ:\n• ...\n• ...\n• ...\nЗАМЕТКИ: ...'
+          : 'Выполни точное OCR-распознавание документа/фото и оформи результат в виде чистого структурированного HTML (h2, p, ul, table) без markdown-ограждений ```.';
+
+    const ai = getAiClient();
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: [
+        {
+          type: 'image',
+          mime_type: safeMime,
+          data: cleanBase64,
+        },
+        {
+          type: 'text',
+          text: instruction.trim()
+            ? `${promptByMode}\n\nДополнительная просьба пользователя: ${instruction.trim().slice(0, 600)}`
+            : promptByMode,
+        },
+      ],
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    });
+
+    const answer = interaction.output_text?.trim();
+    if (!answer) {
+      res.status(502).json({ error: 'Не удалось распознать текст с изображения.' });
+      return;
+    }
+
+    res.json({
+      answer,
+      model: 'gemini-helium',
+      provider: 'gemini-free',
+    });
+  } catch (err) {
+    const formatted = formatGeminiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+const ALLOWED_TTS_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+
+app.post('/api/ai/tts', async (req, res) => {
+  try {
+    const {
+      text = '',
+      voice = 'Kore',
+      style = 'Чёткий, выразительный деловой диктор на русском языке',
+    } = req.body as {
+      text?: string;
+      voice?: string;
+      style?: string;
+    };
+
+    const cleanText = text.replace(/\s+/g, ' ').trim().slice(0, 2400);
+    if (!cleanText) {
+      res.status(400).json({ error: 'Нет текста для озвучивания.' });
+      return;
+    }
+
+    const safeVoice = ALLOWED_TTS_VOICES.has(voice) ? voice : 'Kore';
+    const audioAi = getAudioAiClient();
+
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text: cleanText,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: style.slice(0, 160),
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language: 'ru-RU',
+            voice: safeVoice,
+          },
+        ],
+      },
+      store: false,
+    });
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      res.status(502).json({ error: 'Модель Gemini TTS не вернула аудиопоток.' });
+      return;
+    }
+
+    res.json({
+      audioBase64: audio.data,
+      mimeType: audio.mime_type || 'audio/wav',
+      voice: safeVoice,
+      model: 'gemini-3.8-flash-lite-tts',
+    });
+  } catch (err) {
+    const formatted = formatGeminiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.post('/api/ai/transcribe', async (req, res) => {
+  try {
+    const {
+      audioBase64 = '',
+      mimeType = 'audio/webm',
+      instruction = 'Точно расшифруй речь на русском языке с расстановкой знаков препинания. Верни только чистый текст расшифровки.',
+    } = req.body as {
+      audioBase64?: string;
+      mimeType?: string;
+      instruction?: string;
+    };
+
+    const cleanBase64 = audioBase64.replace(/^data:[^;]+;base64,/, '').trim();
+    if (!cleanBase64) {
+      res.status(400).json({ error: 'Передайте аудиозапись для расшифровки.' });
+      return;
+    }
+
+    const safeMime = /^audio\/(webm|wav|mp3|mpeg|ogg|mp4|m4a)/i.test(mimeType)
+      ? mimeType.split(';')[0]
+      : 'audio/webm';
+
+    const audioAi = getAudioAiClient();
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.5-transcribe',
+      input: [
+        {
+          type: 'audio',
+          data: cleanBase64,
+          mime_type: safeMime,
+        },
+        {
+          type: 'text',
+          text: instruction.slice(0, 500),
+        },
+      ],
+      store: false,
+    });
+
+    const transcript = interaction.output_text?.trim();
+    if (!transcript) {
+      res.status(502).json({ error: 'Не удалось распознать речь из аудио.' });
+      return;
+    }
+
+    res.json({
+      transcript,
+      model: 'gemini-3.5-transcribe',
     });
   } catch (err) {
     const formatted = formatGeminiError(err);

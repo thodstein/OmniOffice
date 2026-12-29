@@ -51,6 +51,11 @@ import {
   X,
 } from 'lucide-react';
 import { ExcelLiveChartCard, type ExcelChartType } from './ExcelLiveChartCard';
+import {
+  ExcelChartJsPanel,
+  type ExcelChartPoint,
+  type ExcelProChartKind,
+} from './ExcelChartJsPanel';
 import { isNativeTauriRuntime, saveNativeDocument } from '../services/nativeBridge';
 import {
   colIndexToLetter,
@@ -110,6 +115,7 @@ interface OmniExcelEditorProps {
   onAskAiAboutCell?: (prompt: string) => void;
   onSendTableToWord?: (htmlTable: string) => void;
   onSendKpiToSlides?: (slide: SlideDocumentItem) => void;
+  onSendChartImageToSlides?: (pngDataUrl: string, title: string) => void;
   onChangeState: (state: ExcelWorkbookState) => void;
   onNotify: (msg: string) => void;
 }
@@ -280,6 +286,7 @@ export function OmniExcelEditor({
   onAskAiAboutCell,
   onSendTableToWord,
   onSendKpiToSlides,
+  onSendChartImageToSlides,
   onChangeState,
   onNotify,
 }: OmniExcelEditorProps) {
@@ -345,6 +352,7 @@ export function OmniExcelEditor({
   const [replaceQuery, setReplaceQuery] = useState('');
   const [showChart, setShowChart] = useState(false);
   const [chartType, setChartType] = useState<ExcelChartType>('bar');
+  const [proChartKind, setProChartKind] = useState<ExcelProChartKind>('bar');
   const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [undoStack, setUndoStack] = useState<ExcelSheetData[][]>([]);
@@ -1170,6 +1178,24 @@ export function OmniExcelEditor({
     }
     return out;
   }, [grid, rows]);
+
+  const proChartPoints = useMemo<ExcelChartPoint[]>(() => {
+    const out: ExcelChartPoint[] = [];
+    for (let r = 2; r <= Math.min(rows, 14); r += 1) {
+      const label = evaluateCellValue(`A${r}`, grid).trim();
+      if (!label || /^ИТОГО|Среднее/i.test(label)) continue;
+      const planRaw = Number(evaluateCellValue(`C${r}`, grid));
+      const factRaw = Number(evaluateCellValue(`D${r}`, grid));
+      const plan = Number.isFinite(planRaw) ? planRaw : 0;
+      const fact = Number.isFinite(factRaw) ? factRaw : plan;
+      if (plan !== 0 || fact !== 0) {
+        out.push({ label, plan, fact });
+      }
+    }
+    return out.length > 0
+      ? out
+      : chartData.map((d) => ({ label: d.label, plan: d.value, fact: d.value }));
+  }, [grid, rows, chartData]);
 
   const handleSortSelectedColumn = (direction: 'asc' | 'desc') => {
     const parsed = parseCellRef(selectedCell);
@@ -2618,7 +2644,11 @@ export function OmniExcelEditor({
       </div>
 
       {/* Main Full-Bleed Spreadsheet Grid with Resizable Columns, Data Bars & Formula View */}
-      <div className="flex-1 overflow-auto bg-white pb-16 md:pb-0">
+      <div
+        className={`flex-1 overflow-auto bg-white pb-16 md:pb-0 ${
+          showChart ? 'max-h-[340px]' : ''
+        }`}
+      >
         <table className="border-collapse text-xs" style={{ minWidth: '100%' }}>
           <thead>
             <tr className={`bg-[#F1F5F9] text-[#525C6E] ${freezeHeader ? 'sticky top-0 z-20' : ''}`}>
@@ -2878,17 +2908,46 @@ export function OmniExcelEditor({
         </table>
       </div>
 
-      {/* Collapsible Live 3-Mode SVG Chart */}
+      {/* Collapsible Live Chart.js Pro Analytics Panel */}
       {showChart && (
-        <div className="border-t border-[#D8DDE6] bg-[#F8FAFC] p-4">
-          <ExcelLiveChartCard
-            sheetName={activeSheet.name}
-            data={chartData}
-            chartType={chartType}
-            onChangeChartType={setChartType}
-            formatValue={(val) => `${Number(val).toLocaleString('ru-RU')} ₽`}
-            onClose={() => setShowChart(false)}
-          />
+        <div className="border-t border-[#D8DDE6] bg-[#F8FAFC] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold text-[#1E2430]">
+                Интерактивные диаграммы Chart.js Pro — «{activeSheet.name}»
+              </h3>
+              <p className="text-[11px] text-[#64748B]">
+                Движок Chart.js: 6 типов графиков (План vs Факт), живые подсказки, экспорт PNG и вставка на слайд PowerPoint
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowChart(false)}
+              aria-label="Скрыть панель диаграмм"
+              className="rounded border border-[#CBD5E1] bg-white p-1 text-[#475569] hover:bg-[#F1F5F9]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {proChartPoints.length > 0 ? (
+            <ExcelChartJsPanel
+              title={`Диаграмма: ${activeSheet.name}`}
+              chartKind={proChartKind}
+              onChangeKind={setProChartKind}
+              points={proChartPoints}
+              onExportToSlides={onSendChartImageToSlides}
+              onNotify={onNotify}
+            />
+          ) : (
+            <ExcelLiveChartCard
+              sheetName={activeSheet.name}
+              data={chartData}
+              chartType={chartType}
+              onChangeChartType={setChartType}
+              formatValue={(val) => `${Number(val).toLocaleString('ru-RU')} ₽`}
+              onClose={() => setShowChart(false)}
+            />
+          )}
         </div>
       )}
 

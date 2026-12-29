@@ -1,32 +1,44 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
   Bot,
   Check,
   ClipboardCopy,
   Cpu,
+  ExternalLink,
   FilePlus2,
+  Globe,
+  ImagePlus,
   Loader2,
+  Mic,
+  MicOff,
   Monitor,
+  Network,
   Plus,
   RefreshCw,
   Send,
   Settings2,
   Sparkles,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
+import { MermaidDiagram, renderMermaidToPngDataUrl } from './MermaidDiagram';
 import {
   extractExcelFormulaFromAnswer,
   extractExcelTableFromAnswer,
+  extractMermaidFromAnswer,
   extractSlideDeckFromAnswer,
   extractSlideFromAnswer,
   fetchGeminiServerStatus,
   handoffToWindowsCopilotApp,
   loadAiSettings,
   probeLocalAiEngines,
-  runOfficeAiAssist,
+  runOfficeAiAssistStream,
+  runVisionOcrAssist,
   saveAiSettings,
+  synthesizeGeminiSpeech,
+  transcribeAudioWithGemini,
   type AiChatMessage,
   type AiCopilotSettings,
   type AiProviderId,
@@ -254,6 +266,19 @@ export function AiCopilotPanel({
   const [studioFormulaDesc, setStudioFormulaDesc] = useState(
     'Посчитать сумму столбца D, где статус в столбце F равен "В бюджете", с защитой IFERROR'
   );
+  const [studioMermaidPrompt, setStudioMermaidPrompt] = useState(
+    'Схема согласования договора: Заявка → Юрист → Финансист → Подпись директора'
+  );
+  const [studioResearchQuery, setStudioResearchQuery] = useState(
+    'Тренды производительности Rust + Tauri v2 для десктопных и мобильных приложений 2025-2026'
+  );
+  const [useWebSearch, setUseWebSearch] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [ttsBusyId, setTtsBusyId] = useState<string | null>(null);
+  const [ttsAudioByMsg, setTtsAudioByMsg] = useState<Record<string, string>>({});
+  const visionInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const [geminiReady, setGeminiReady] = useState<boolean>(true);
   const [localEngines, setLocalEngines] = useState<NativeLocalAiEngineStatus[]>([]);
   const [hardwareInfo, setHardwareInfo] = useState<NativeHardwareInfo | null>(null);
@@ -265,8 +290,8 @@ export function AiCopilotPanel({
     {
       id: 'welcome-ai',
       role: 'assistant',
-      providerLabel: 'Gemini Free Tier (приоритет по умолчанию)',
-      text: 'Готов помочь в Word, Excel (450+ формул HyperFormula EN+RU и генерация таблиц) и PowerPoint (слайды, таблицы и полные презентации). Откройте вкладку «ИИ-Студия (10)» выше для 10 специализированных сценариев — включая Word → 5 слайдов, юридический аудит и конструктор формул =AI.',
+      providerLabel: 'Gemini Free Tier (стриминг · поиск · зрение · голос)',
+      text: 'Готов помочь в Word, Excel (450+ формул HyperFormula EN+RU) и PowerPoint. Доступны живой стриминг, Поиск в сети с источниками, Фото/Скан OCR (таблицы и документы по фото), голосовой ввод и нейронная озвучка. Откройте «ИИ-Студия (12)» для готовых сценариев!',
     },
   ]);
 
@@ -345,71 +370,153 @@ export function AiCopilotPanel({
     options?: {
       targetMode?: 'word' | 'excel' | 'powerpoint';
       contextOverride?: string;
+      useWebSearch?: boolean;
     }
   ) => {
     const query = (promptText ?? input).trim();
     if (!query || isLoading) return;
 
     const effectiveMode = options?.targetMode ?? activeMode;
+    const effectiveWebSearch = options?.useWebSearch ?? useWebSearch;
     setPanelTab('chat');
 
+    const streamMsgId = `a-${Date.now()}`;
     const userMsg: AiChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
-      text: query,
+      text: effectiveWebSearch ? `[Поиск в сети] ${query}` : query,
     };
-    setMessages((prev) => [...prev, userMsg]);
+    const placeholderMsg: AiChatMessage = {
+      id: streamMsgId,
+      role: 'assistant',
+      providerLabel:
+        settings.provider === 'gemini-free'
+          ? `Gemini Free Tier (${settings.geminiModel})${effectiveWebSearch ? ' + Поиск' : ''} · стриминг...`
+          : settings.provider === 'local-ai'
+            ? `Локальный ИИ (${settings.localModel})`
+            : `Windows AI (${settings.windowsFoundryModel})`,
+      text: '',
+    };
+
+    setMessages((prev) => [...prev, userMsg, placeholderMsg]);
     if (!promptText) setInput('');
     setIsLoading(true);
 
     try {
       const context = options?.contextOverride ?? getDocumentContext();
       const historyPayload = messages
-        .filter((m) => m.id !== 'welcome-ai')
+        .filter((m) => m.id !== 'welcome-ai' && m.text.trim())
         .slice(-6)
         .map((m) => ({ role: m.role, text: m.text }));
 
-      const result = await runOfficeAiAssist({
+      const result = await runOfficeAiAssistStream({
         settings,
         mode: effectiveMode,
         action: actionName,
         prompt: query,
         documentContext: context,
         history: historyPayload,
+        useWebSearch: effectiveWebSearch,
+        onDelta: (accText) => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === streamMsgId ? { ...m, text: accText } : m))
+          );
+        },
       });
 
       const formula =
         effectiveMode === 'excel' ? extractExcelFormulaFromAnswer(result.answer) : undefined;
-      const table =
-        effectiveMode === 'excel' ? extractExcelTableFromAnswer(result.answer) : undefined;
+      const table = extractExcelTableFromAnswer(result.answer);
       const deck =
         effectiveMode === 'powerpoint' ? extractSlideDeckFromAnswer(result.answer) : undefined;
       const slide =
         effectiveMode === 'powerpoint' && !deck ? extractSlideFromAnswer(result.answer) : undefined;
+      const mermaidCode = extractMermaidFromAnswer(result.answer);
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === streamMsgId
+            ? {
+                ...m,
+                text: result.answer,
+                providerLabel: result.providerLabel,
+                sources: result.sources,
+                extractedFormula: formula,
+                extractedTable: table,
+                extractedSlide: slide,
+                extractedDeck: deck,
+                extractedMermaid: mermaidCode,
+              }
+            : m
+        )
+      );
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Ошибка обращения к ИИ.';
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === streamMsgId
+            ? {
+                ...m,
+                providerLabel: 'Ошибка провайдера',
+                text: errMsg,
+              }
+            : m
+        )
+      );
+      onNotify(errMsg);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleVisionOcrUpload = async (file: File) => {
+    if (isLoading) return;
+    setPanelTab('chat');
+    setIsLoading(true);
+    const userMsg: AiChatMessage = {
+      id: `u-ocr-${Date.now()}`,
+      role: 'user',
+      text: `📷 Распознать фото/скан «${file.name}» для ${activeMode.toUpperCase()}${input.trim() ? `: ${input.trim()}` : ''}`,
+    };
+    setMessages((prev) => [...prev, userMsg]);
+
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Не удалось прочитать файл изображения.'));
+        reader.readAsDataURL(file);
+      });
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      const res = await runVisionOcrAssist({
+        imageBase64: base64,
+        mimeType: file.type || 'image/png',
+        targetMode: activeMode,
+        instruction: input.trim() || undefined,
+      });
+      if (input.trim()) setInput('');
+      const table = extractExcelTableFromAnswer(res.answer);
+      const slide = activeMode === 'powerpoint' ? extractSlideFromAnswer(res.answer) : undefined;
+      const mermaidCode = extractMermaidFromAnswer(res.answer);
 
       setMessages((prev) => [
         ...prev,
         {
-          id: `a-${Date.now()}`,
+          id: `a-ocr-${Date.now()}`,
           role: 'assistant',
-          text: result.answer,
-          providerLabel: result.providerLabel,
-          extractedFormula: formula,
+          providerLabel: res.providerLabel,
+          text: res.answer,
           extractedTable: table,
           extractedSlide: slide,
-          extractedDeck: deck,
+          extractedMermaid: mermaidCode,
         },
       ]);
+      onNotify(`Изображение «${file.name}» распознано через Gemini Vision OCR.`);
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Ошибка обращения к ИИ.';
+      const errMsg = err instanceof Error ? err.message : 'Ошибка Vision OCR.';
       setMessages((prev) => [
         ...prev,
-        {
-          id: `err-${Date.now()}`,
-          role: 'assistant',
-          providerLabel: 'Ошибка провайдера',
-          text: errMsg,
-        },
+        { id: `err-ocr-${Date.now()}`, role: 'assistant', providerLabel: 'Ошибка OCR', text: errMsg },
       ]);
       onNotify(errMsg);
     } finally {
@@ -417,11 +524,79 @@ export function AiCopilotPanel({
     }
   };
 
+  const handleToggleVoiceMic = async () => {
+    if (isRecording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setIsRecording(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      onNotify('Микрофон недоступен в текущей среде браузера.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+      const recorder = new MediaRecorder(stream, { mimeType });
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(audioChunksRef.current, { type: mimeType });
+        if (blob.size < 200) return;
+        setIsLoading(true);
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const r = new FileReader();
+            r.onload = () => resolve(String(r.result || ''));
+            r.onerror = () => reject(new Error('Ошибка чтения аудиозаписи.'));
+            r.readAsDataURL(blob);
+          });
+          const audioBase64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+          const res = await transcribeAudioWithGemini({ audioBase64, mimeType });
+          setInput((prev) => (prev ? `${prev} ${res.transcript}` : res.transcript));
+          onNotify('Голосовая диктовка расшифрована через Gemini Transcribe.');
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : 'Ошибка расшифровки голоса.');
+        } finally {
+          setIsLoading(false);
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+      onNotify('Запись голоса начата. Нажмите кнопку микрофона ещё раз для расшифровки.');
+    } catch {
+      onNotify('Нет разрешения на доступ к микрофону.');
+    }
+  };
+
+  const handleSpeakMessage = async (msgId: string, text: string) => {
+    setTtsBusyId(msgId);
+    try {
+      const cleanText = text
+        .replace(/```[\s\S]*?```/g, '')
+        .replace(/<[^>]+>/g, ' ')
+        .trim()
+        .slice(0, 1200);
+      const res = await synthesizeGeminiSpeech({ text: cleanText || text.slice(0, 800) });
+      setTtsAudioByMsg((prev) => ({ ...prev, [msgId]: res.audioDataUrl }));
+      onNotify('Нейронная озвучка ответа готова (Gemini TTS).');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Ошибка синтеза речи.');
+    } finally {
+      setTtsBusyId(null);
+    }
+  };
+
   const launchStudioWorkflow = (
     targetMode: 'word' | 'excel' | 'powerpoint',
     actionId: string,
     prompt: string,
-    sourceModule?: 'word' | 'excel' | 'slides'
+    sourceModule?: 'word' | 'excel' | 'slides',
+    extra?: { useWebSearch?: boolean }
   ) => {
     const cross = getCrossSuiteContext?.();
     const ctx =
@@ -440,6 +615,7 @@ export function AiCopilotPanel({
     void handleSend(prompt, actionId, {
       targetMode,
       contextOverride: ctx,
+      useWebSearch: extra?.useWebSearch,
     });
   };
 
@@ -608,7 +784,7 @@ export function AiCopilotPanel({
               : 'border-transparent opacity-70 hover:opacity-100'
           }`}
         >
-          ИИ-Студия (10)
+          ИИ-Студия (12)
         </button>
       </div>
 
@@ -907,7 +1083,7 @@ export function AiCopilotPanel({
       {panelTab === 'studio' ? (
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
           <div className="text-[11px] opacity-80 leading-relaxed">
-            10 встроенных ИИ-инструментов OmniOffice (Word, Excel 450+, PowerPoint и кросс-модульная генерация). Результат готов к вставке в 1 клик.
+            12 встроенных ИИ-инструментов OmniOffice (Word, Excel 450+, PowerPoint, Mermaid SmartArt и живой Веб-поиск Google). Результат вставляется в 1 клик.
           </div>
 
           {/* 1. Word Tone & Style */}
@@ -1191,6 +1367,69 @@ export function AiCopilotPanel({
               Подготовить выступление
             </button>
           </div>
+
+          {/* 11. SmartArt Mermaid Diagram Generator */}
+          <div className={`rounded-md border p-2.5 space-y-2 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#BFDBFE] bg-[#EFF6FF]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">11. Генератор SmartArt-диаграмм (Mermaid)</span>
+              <span className="font-mono text-[10px] font-semibold text-[#185ABD]">Word + Slides</span>
+            </div>
+            <input
+              type="text"
+              value={studioMermaidPrompt}
+              onChange={(e) => setStudioMermaidPrompt(e.target.value)}
+              aria-label="Описание диаграммы SmartArt"
+              className={`w-full rounded border px-2 py-1 text-[11px] ${darkChrome ? 'border-[#475569] bg-[#1E293B] text-white' : 'border-[#CBD5E1] bg-white'}`}
+            />
+            <button
+              type="button"
+              disabled={isLoading || !studioMermaidPrompt.trim()}
+              onClick={() =>
+                launchStudioWorkflow(
+                  activeMode === 'excel' ? 'word' : activeMode,
+                  'studio-mermaid-smartart',
+                  `Создай наглядную диаграмму Mermaid (flowchart TD, gantt, mindmap или sequenceDiagram) по описанию: «${studioMermaidPrompt.trim()}». Верни валидный блок \`\`\`mermaid ... \`\`\` с понятными русскими подписями в кавычках.`,
+                  undefined
+                )
+              }
+              className="inline-flex items-center gap-1 rounded bg-[#185ABD] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C] disabled:opacity-50"
+            >
+              <Network className="h-3.5 w-3.5" />
+              <span>Сгенерировать схему</span>
+            </button>
+          </div>
+
+          {/* 12. Live Web Research with Google Search Grounding */}
+          <div className={`rounded-md border p-2.5 space-y-2 ${darkChrome ? 'border-[#166534] bg-[#0F172A]' : 'border-[#BBF7D0] bg-[#F0FDF4]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">12. Веб-исследование (Google Search)</span>
+              <span className="font-mono text-[10px] font-semibold text-[#107C41]">Live Web</span>
+            </div>
+            <input
+              type="text"
+              value={studioResearchQuery}
+              onChange={(e) => setStudioResearchQuery(e.target.value)}
+              aria-label="Запрос для веб-исследования"
+              className={`w-full rounded border px-2 py-1 text-[11px] ${darkChrome ? 'border-[#475569] bg-[#1E293B] text-white' : 'border-[#CBD5E1] bg-white'}`}
+            />
+            <button
+              type="button"
+              disabled={isLoading || !studioResearchQuery.trim()}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'word',
+                  'studio-web-research',
+                  `Проведи актуальное аналитическое исследование по теме: «${studioResearchQuery.trim()}». Используй актуальные данные из поиска, приведи конкретные факты, цифры и структурируй отчёт в чистом HTML (h2, p, ul).`,
+                  'word',
+                  { useWebSearch: true }
+                )
+              }
+              className="inline-flex items-center gap-1 rounded bg-[#107C41] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535] disabled:opacity-50"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              <span>Найти факты и собрать справку</span>
+            </button>
+          </div>
         </div>
       ) : (
         <>
@@ -1240,9 +1479,90 @@ export function AiCopilotPanel({
                     {msg.providerLabel}
                   </div>
                 )}
-                <div className="whitespace-pre-wrap break-words">{msg.text}</div>
+                <div className="whitespace-pre-wrap break-words">{msg.text || (isLoading ? '…' : '')}</div>
 
-                {msg.role === 'assistant' && msg.id !== 'welcome-ai' && (
+                {/* Live Mermaid SmartArt preview inside AI message */}
+                {msg.extractedMermaid && (
+                  <div className="mt-2 rounded border border-[#CBD5E1] bg-white p-2 space-y-2">
+                    <MermaidDiagram code={msg.extractedMermaid} />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const png = await renderMermaidToPngDataUrl(msg.extractedMermaid!);
+                            onInsertWordHtml(`<p><img src="${png}" alt="SmartArt Mermaid" /></p>`);
+                            onNotify('Схема SmartArt (Mermaid) вставлена в OmniWord.');
+                          } catch {
+                            onNotify('Не удалось экспортировать диаграмму в PNG.');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded bg-[#185ABD] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C]"
+                      >
+                        <Network className="h-3 w-3" />
+                        <span>Схему в Word</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const png = await renderMermaidToPngDataUrl(msg.extractedMermaid!);
+                            onAppendSlide({
+                              id: `ai-mermaid-${Date.now()}`,
+                              title: 'Схема SmartArt (ИИ)',
+                              subtitle: 'Построено движком Mermaid.js',
+                              body: '• Автоматически сгенерированная схема процесса',
+                              notes: 'Схема создана через ИИ Copilot + Mermaid.',
+                              layout: 'bullets',
+                              transition: 'fade',
+                              imageDataUrl: png,
+                            });
+                            onNotify('Схема SmartArt добавлена на новый слайд PowerPoint.');
+                          } catch {
+                            onNotify('Не удалось экспортировать диаграмму на слайд.');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded bg-[#C43E1C] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#A63417]"
+                      >
+                        <FilePlus2 className="h-3 w-3" />
+                        <span>Схему на слайд</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Grounded Google Search Citation Sources */}
+                {msg.sources && msg.sources.length > 0 && (
+                  <div className="mt-2 space-y-1 border-t border-current/10 pt-2">
+                    <div className="flex items-center gap-1 text-[10px] font-semibold uppercase opacity-75">
+                      <Globe className="h-3 w-3 text-[#107C41]" />
+                      <span>Источники из поиска ({msg.sources.length})</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {msg.sources.slice(0, 5).map((src, idx) => (
+                        <a
+                          key={`${src.url}-${idx}`}
+                          href={src.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[10px] font-medium text-[#185ABD] hover:bg-[#EFF6FF] max-w-full truncate"
+                        >
+                          <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                          <span className="truncate">{src.title || src.url}</span>
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Inline Gemini TTS Audio Player */}
+                {ttsAudioByMsg[msg.id] && (
+                  <div className="mt-2 rounded border border-[#CBD5E1] bg-white p-1.5">
+                    <audio controls src={ttsAudioByMsg[msg.id]} className="h-8 w-full" />
+                  </div>
+                )}
+
+                {msg.role === 'assistant' && msg.id !== 'welcome-ai' && msg.text.trim().length > 0 && (
                   <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-current/10 pt-2">
                     {activeMode === 'word' && (
                       <button
@@ -1324,6 +1644,21 @@ export function AiCopilotPanel({
 
                     <button
                       type="button"
+                      disabled={ttsBusyId === msg.id}
+                      onClick={() => void handleSpeakMessage(msg.id, msg.text)}
+                      className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] disabled:opacity-50 ${
+                        darkChrome
+                          ? 'border-[#475569] hover:bg-[#334155]'
+                          : 'border-[#CBD5E1] bg-white hover:bg-[#F1F5F9]'
+                      }`}
+                      title="Озвучить ответ нейронным голосом Gemini TTS"
+                    >
+                      <Volume2 className="h-3 w-3 text-[#185ABD]" />
+                      <span>{ttsBusyId === msg.id ? 'Синтез...' : 'Озвучить'}</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => {
                         void navigator.clipboard?.writeText(msg.text);
                         setCopiedId(msg.id);
@@ -1352,7 +1687,7 @@ export function AiCopilotPanel({
                 <Loader2 className="h-4 w-4 animate-spin shrink-0" />
                 <span>
                   {settings.provider === 'gemini-free'
-                    ? 'Gemini Free Tier анализирует документ...'
+                    ? 'Gemini Free Tier генерирует ответ в реальном времени...'
                     : settings.provider === 'local-ai'
                       ? 'Локальный ИИ генерирует ответ...'
                       : 'Windows AI Copilot обрабатывает запрос...'}
@@ -1363,16 +1698,81 @@ export function AiCopilotPanel({
         </>
       )}
 
-      {/* Input Composer */}
+      {/* Input Composer + Multimodal AI Toolbar */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void handleSend();
         }}
-        className={`border-t p-2.5 ${
+        className={`border-t p-2.5 space-y-2 ${
           darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#E2E8F0] bg-[#F8FAFC]'
         }`}
       >
+        <input
+          ref={visionInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void handleVisionOcrUpload(f);
+            e.target.value = '';
+          }}
+        />
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setUseWebSearch((v) => !v)}
+            aria-pressed={useWebSearch}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-medium transition-colors ${
+              useWebSearch
+                ? 'border-[#107C41] bg-[#DCFCE7] text-[#166534] font-semibold'
+                : darkChrome
+                  ? 'border-[#475569] bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'
+                  : 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F1F5F9]'
+            }`}
+            title="Включить поиск актуальных фактов в Google Search с цитатами"
+          >
+            <Globe className="h-3 w-3" aria-hidden="true" />
+            <span>Поиск в сети</span>
+          </button>
+          <button
+            type="button"
+            disabled={isLoading}
+            onClick={() => visionInputRef.current?.click()}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-medium transition-colors disabled:opacity-50 ${
+              darkChrome
+                ? 'border-[#475569] bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'
+                : 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F1F5F9]'
+            }`}
+            title="Загрузить фото, скан, чек или скриншот — Gemini Vision OCR превратит в текст Word, таблицу Excel или слайд"
+          >
+            <ImagePlus className="h-3 w-3 text-[#185ABD]" aria-hidden="true" />
+            <span>Фото/Скан OCR</span>
+          </button>
+          <button
+            type="button"
+            disabled={isLoading}
+            onClick={() => void handleToggleVoiceMic()}
+            aria-pressed={isRecording}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-medium transition-colors disabled:opacity-50 ${
+              isRecording
+                ? 'border-[#DC2626] bg-[#FEE2E2] text-[#B91C1C] font-semibold'
+                : darkChrome
+                  ? 'border-[#475569] bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'
+                  : 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F1F5F9]'
+            }`}
+            title="Голосовая диктовка через Gemini Transcribe"
+          >
+            {isRecording ? (
+              <MicOff className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <Mic className="h-3 w-3 text-[#C43E1C]" aria-hidden="true" />
+            )}
+            <span>{isRecording ? 'Стоп запись' : 'Голос'}</span>
+          </button>
+        </div>
+
         <div className="flex items-end gap-1.5">
           <textarea
             value={input}
@@ -1386,10 +1786,10 @@ export function AiCopilotPanel({
             rows={2}
             placeholder={
               activeMode === 'excel'
-                ? 'Опишите формулу или вопрос по таблице...'
+                ? 'Опишите формулу, таблицу или загрузите фото...'
                 : activeMode === 'powerpoint'
-                  ? 'Опишите слайд или тезисы презентации...'
-                  : 'Напишите задачу для документа Word...'
+                  ? 'Опишите слайд, SmartArt или тезисы...'
+                  : 'Напишите задачу, включите Поиск или надиктуйте голосом...'
             }
             className={`flex-1 resize-none rounded border px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#185ABD] ${
               darkChrome

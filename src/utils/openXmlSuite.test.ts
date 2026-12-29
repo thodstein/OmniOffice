@@ -614,5 +614,75 @@ test('Open-source donor engines: HyperFormula 450+, SheetJS XLSX/ODS, and PptxGe
   assert.equal(pptxBytes[1], 0x4b, 'PPTX should start with ZIP magic K');
 });
 
+test('6 new donor engines: pdf-lib native PDF + merge, diff Redline, marked/turndown MD, QRCode, and Mermaid extractor', async () => {
+  const { buildNativePdfBlob, mergePdfBuffers } = await import('./pdfDonorEngine');
+  const {
+    computeWordRedlineDiff,
+    generateQrCodeDataUrl,
+    markdownToWordHtml,
+    wordHtmlToMarkdown,
+  } = await import('./wordDiffDonor');
+  const { extractMermaidFromAnswer } = await import('../services/aiCopilotService');
+
+  // 1. Word-level Redline Diff (jsdiff)
+  const diffRes = computeWordRedlineDiff(
+    'Договор поставки на сумму 100 тысяч рублей',
+    'Договор поставки на сумму 150 тысяч рублей сроком 30 дней'
+  );
+  assert.ok(diffRes.removedWords >= 1, 'Should detect removed word (100)');
+  assert.ok(diffRes.addedWords >= 4, 'Should detect added words (150 + сроком 30 дней)');
+  assert.ok(diffRes.unchangedWords >= 5, 'Should preserve unchanged words');
+  assert.ok(diffRes.parts.some((p) => p.added && p.value.includes('150')));
+  assert.ok(diffRes.parts.some((p) => p.removed && p.value.includes('100')));
+
+  // 2. Bidirectional Markdown <-> Rich Word HTML (marked + turndown)
+  const html = markdownToWordHtml('# Отчёт OmniOffice\n\n**Ключевой** результат:\n\n- Пункт 1\n- Пункт 2');
+  assert.ok(html.includes('<h1>Отчёт OmniOffice</h1>'));
+  assert.ok(html.includes('<strong>Ключевой</strong>'));
+  assert.ok(html.includes('<li>Пункт 1</li>'));
+
+  const backMd = wordHtmlToMarkdown(html);
+  assert.ok(backMd.includes('# Отчёт OmniOffice'));
+  assert.ok(backMd.includes('**Ключевой**'));
+  assert.ok(backMd.includes('Пункт 2'));
+
+  // 3. QRCode PNG Data URL
+  const qrUrl = await generateQrCodeDataUrl('https://omnioffice.app');
+  assert.ok(qrUrl.startsWith('data:image/png;base64,'), 'QR code must be PNG data URL');
+  assert.ok(qrUrl.length > 200, 'QR code PNG payload should be non-trivial');
+
+  // 4. pdf-lib native A4 PDF creation + PDF Studio merge with watermark & page numbers
+  const pdf1 = await buildNativePdfBlob({
+    title: 'Документ 1 — OmniOffice',
+    plainText: 'Первый документ для проверки нативного PDF-экспорта.',
+    watermark: 'DRAFT',
+  });
+  const pdf2 = await buildNativePdfBlob({
+    title: 'Документ 2 — OmniOffice',
+    plainText: 'Второй документ для склейки в PDF-Студии.',
+  });
+  const pdf1Bytes = new Uint8Array(await pdf1.arrayBuffer());
+  assert.equal(
+    new TextDecoder().decode(pdf1Bytes.slice(0, 5)),
+    '%PDF-',
+    'Generated PDF must start with %PDF- signature'
+  );
+
+  const merged = await mergePdfBuffers([await pdf1.arrayBuffer(), await pdf2.arrayBuffer()], {
+    watermark: 'CONFIDENTIAL',
+    addPageNumbers: true,
+  });
+  assert.equal(merged.pageCount, 2, 'Merged PDF should combine both 1-page PDFs into 2 pages');
+  const mergedBytes = new Uint8Array(await merged.blob.arrayBuffer());
+  assert.equal(new TextDecoder().decode(mergedBytes.slice(0, 5)), '%PDF-');
+  assert.ok(mergedBytes.length > pdf1Bytes.length, 'Merged PDF should be larger than single page');
+
+  // 5. Mermaid SmartArt extractor from AI Copilot answer
+  const mermaid = extractMermaidFromAnswer(
+    'Вот схема процесса:\n```mermaid\nflowchart TD\n  A["Старт"] --> B["Готово"]\n```\nВставьте её в документ.'
+  );
+  assert.ok(mermaid && mermaid.includes('flowchart TD') && mermaid.includes('Старт'));
+});
+
 
 

@@ -1,14 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CloudUpload,
   Cpu,
   Download,
   FileArchive,
+  FileCheck2,
   FileSpreadsheet,
   FileText,
   FolderOpen,
   HardDrive,
   Laptop,
+  Layers,
   Presentation,
   RefreshCw,
   ShieldCheck,
@@ -27,6 +29,7 @@ import {
   type NativeWorkspaceFile,
 } from '../services/nativeBridge';
 import type { DriveFileItem } from '../types/office';
+import { mergePdfBuffers } from '../utils/pdfDonorEngine';
 
 interface NativeFilesHubViewProps {
   onOpenNativeBytes: (fileName: string, bytes: Uint8Array) => void;
@@ -70,6 +73,41 @@ export function NativeFilesHubView({
   const [isLoadingNative, setIsLoadingNative] = useState(false);
   const [integrityReport, setIntegrityReport] = useState<NativeFileIntegrityEntry[] | null>(null);
   const [isAuditing, setIsAuditing] = useState(false);
+  const [pdfFiles, setPdfFiles] = useState<File[]>([]);
+  const [pdfWatermark, setPdfWatermark] = useState('OMNIOFFICE');
+  const [pdfAddNumbers, setPdfAddNumbers] = useState(true);
+  const [isMergingPdf, setIsMergingPdf] = useState(false);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleMergePdfStudio = async () => {
+    if (pdfFiles.length === 0) {
+      onNotify('Выберите хотя бы один PDF-файл для склейки или штампа.');
+      return;
+    }
+    setIsMergingPdf(true);
+    try {
+      const buffers = await Promise.all(pdfFiles.map((f) => f.arrayBuffer()));
+      const result = await mergePdfBuffers(buffers, {
+        watermark: pdfWatermark.trim() || undefined,
+        addPageNumbers: pdfAddNumbers,
+      });
+      const url = URL.createObjectURL(result.blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `OmniOffice_Merged_${pdfFiles.length}files.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      onNotify(
+        `PDF-Студия: собран бинарный документ (${result.pageCount} стр.) из ${pdfFiles.length} файл(ов).`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Ошибка обработки PDF в pdf-lib.');
+    } finally {
+      setIsMergingPdf(false);
+    }
+  };
 
   const handleAuditIntegrity = async () => {
     setIsAuditing(true);
@@ -481,14 +519,103 @@ export function NativeFilesHubView({
         )}
       </section>
 
-      {/* Section 4: Integrated Open-Source Donor Engines */}
+      {/* Section 4: PDF Studio (pdf-lib) */}
+      <section className="rounded-lg border border-[#D8DDE6] bg-white p-6 space-y-4">
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-[#C43E1C]" aria-hidden="true" />
+            <h2 className="font-display text-base font-semibold text-[#1E2430]">
+              PDF-Студия (pdf-lib): Склейка + Водяной знак + Нумерация
+            </h2>
+          </div>
+          <span className="font-mono text-[11px] font-semibold text-[#C43E1C]">
+            100% локально · бинарный PDF
+          </span>
+        </div>
+        <p className="text-xs leading-relaxed text-[#525C6E]">
+          Объединяйте несколько <code className="font-mono">.pdf</code> документов в один файл, ставьте диагональный водяной знак (латиница/штамп) и добавляйте сквозную нумерацию страниц прямо на устройстве без загрузки на сервер.
+        </p>
+        <input
+          ref={pdfInputRef}
+          type="file"
+          accept=".pdf,application/pdf"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const list = Array.from(e.target.files || []);
+            if (list.length > 0) setPdfFiles((prev) => [...prev, ...list]);
+            e.target.value = '';
+          }}
+        />
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <button
+            type="button"
+            onClick={() => pdfInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 font-semibold text-[#1E2430] hover:bg-[#EFF6FF]"
+          >
+            <FileCheck2 className="h-3.5 w-3.5 text-[#185ABD]" aria-hidden="true" />
+            <span>Выбрать PDF-файлы ({pdfFiles.length})</span>
+          </button>
+          <input
+            type="text"
+            value={pdfWatermark}
+            onChange={(e) => setPdfWatermark(e.target.value)}
+            placeholder="Водяной знак (напр. CONFIDENTIAL)"
+            aria-label="Текст водяного знака PDF"
+            className="w-56 rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#1E2430] focus:border-[#C43E1C] focus:outline-none"
+          />
+          <label className="inline-flex items-center gap-1.5 text-xs text-[#334155] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={pdfAddNumbers}
+              onChange={(e) => setPdfAddNumbers(e.target.checked)}
+              className="rounded border-[#CBD5E1]"
+            />
+            <span>Нумерация страниц</span>
+          </label>
+          <button
+            type="button"
+            disabled={isMergingPdf || pdfFiles.length === 0}
+            onClick={() => void handleMergePdfStudio()}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#C43E1C] px-3.5 py-1.5 font-semibold text-white hover:bg-[#A63417] disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{isMergingPdf ? 'Сборка PDF...' : 'Собрать и скачать .pdf'}</span>
+          </button>
+          {pdfFiles.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setPdfFiles([])}
+              className="rounded border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1.5 text-[11px] font-medium text-[#B91C1C] hover:bg-[#FEE2E2]"
+            >
+              Очистить список
+            </button>
+          )}
+        </div>
+        {pdfFiles.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 pt-1 text-[11px]">
+            {pdfFiles.map((f, idx) => (
+              <span
+                key={`${f.name}-${idx}`}
+                className="inline-flex items-center gap-1.5 rounded border border-[#E2E5EC] bg-[#F8FAFC] px-2 py-0.5 text-[#334155]"
+              >
+                <span className="font-mono text-[#94A3B8]">{idx + 1}.</span>
+                <span className="font-medium">{f.name}</span>
+                <span className="font-mono text-[10px] text-[#64748B]">({formatBytes(f.size)})</span>
+              </span>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Section 5: Integrated Open-Source Donor Engines */}
       <section className="rounded-lg border border-[#D8DDE6] bg-white p-6 space-y-4">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
           <h2 className="font-display text-base font-semibold text-[#1E2430]">
             Интегрированные Open-Source доноры (ядро OmniOffice)
           </h2>
           <span className="font-mono text-[11px] font-semibold text-[#185ABD]">
-            7 промышленных движков
+            13 промышленных движков
           </span>
         </div>
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 text-xs">
@@ -502,6 +629,36 @@ export function NativeFilesHubView({
               name: 'SheetJS (xlsx)',
               role: 'Excel · .xlsx / .xls / .ods / .csv',
               desc: 'Чтение и экспорт многолистовых книг MS Excel 97–365 и LibreOffice Calc (.ods) с сохранением формул.',
+            },
+            {
+              name: 'Chart.js',
+              role: 'Excel · 6 типов Pro-графиков',
+              desc: 'Интерактивные диаграммы План/Факт (Столбцы, Линия, Круговая, Кольцо, Радар, Полярная), экспорт PNG и 1-клик на слайд.',
+            },
+            {
+              name: 'Mermaid.js',
+              role: 'Word + Slides + ИИ · SmartArt',
+              desc: 'Блок-схемы, диаграммы Ганта, оргструктуры, mindmap и sequence-схемы с живым предпросмотром и экспортом PNG 2x.',
+            },
+            {
+              name: 'pdf-lib',
+              role: 'Word + PDF-Студия · бинарный .pdf',
+              desc: 'Экспорт документов Word в настоящий A4 .pdf (с кириллицей) и PDF-Студия для склейки, водяных знаков и нумерации.',
+            },
+            {
+              name: 'diff (jsdiff Redline)',
+              role: 'Word · Сравнение версий',
+              desc: 'Пословное сравнение редакций документа MS Word с зелёной подсветкой вставок и красным зачёркиванием удалений.',
+            },
+            {
+              name: 'Marked + Turndown',
+              role: 'Word · Двусторонний Markdown (.md)',
+              desc: 'Мгновенный импорт Markdown-документов в форматированный Word и чистый экспорт обратно в .md.',
+            },
+            {
+              name: 'QRCode',
+              role: 'Word + Slides · Генератор QR',
+              desc: 'Генерация чётких QR-кодов для ссылок, контактов и визиток прямо в текст документа Word или на слайд PowerPoint.',
             },
             {
               name: 'Mammoth.js + Rich OpenXML',

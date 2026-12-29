@@ -24,12 +24,14 @@ import {
   LayoutTemplate,
   List,
   MessageSquareText,
+  Network,
   Palette,
   Pause,
   PenTool,
   Play,
   Plus,
   Presentation,
+  QrCode,
   Ratio,
   Search,
   Sigma,
@@ -37,9 +39,16 @@ import {
   Table as TableIcon,
   Trash2,
   Upload,
+  Volume2,
   X,
 } from 'lucide-react';
 import { KatexFormula } from './KatexFormula';
+import {
+  MERMAID_SMARTART_PRESETS,
+  MermaidDiagram,
+  renderMermaidToPngDataUrl,
+} from './MermaidDiagram';
+import { synthesizeGeminiSpeech } from '../services/aiCopilotService';
 import { isNativeTauriRuntime, saveNativeDocument } from '../services/nativeBridge';
 import {
   parsePptxBuffer,
@@ -47,6 +56,7 @@ import {
 } from '../utils/openXmlCodecs';
 import { buildProPptxBlob } from '../utils/pptxDonorCodec';
 import { buildSlidesHtmlHandout } from '../utils/wordAnalytics';
+import { generateQrCodeDataUrl } from '../utils/wordDiffDonor';
 
 export interface SlidesDeckState {
   title: string;
@@ -504,6 +514,12 @@ export function OmniSlidesEditor({
   const [masterLogo, setMasterLogo] = useState<string>('OmniOffice');
   const [showSlideEqBar, setShowSlideEqBar] = useState(false);
   const [slideEqDraft, setSlideEqDraft] = useState('E = mc^2 \\quad \\text{и} \\quad \\text{NPV} = \\sum_{t=1}^{n} \\frac{CF_t}{(1+r)^t}');
+  const [showSlideSmartArt, setShowSlideSmartArt] = useState(false);
+  const [slideMermaidCode, setSlideMermaidCode] = useState(MERMAID_SMARTART_PRESETS[0].code);
+  const [showSlideQr, setShowSlideQr] = useState(false);
+  const [slideQrText, setSlideQrText] = useState('https://omnioffice.app');
+  const [isSlideTtsBusy, setIsSlideTtsBusy] = useState(false);
+  const [slideTtsUrl, setSlideTtsUrl] = useState<string | null>(null);
 
   const importPptxInputRef = useRef<HTMLInputElement | null>(null);
   const importJsonInputRef = useRef<HTMLInputElement | null>(null);
@@ -862,6 +878,60 @@ export function OmniSlidesEditor({
   const applyTransitionToAll = (transition: SlideTransition) => {
     setSlides((prev) => prev.map((s) => ({ ...s, transition })));
     onNotify(`Переход применён ко всем слайдам (${slides.length}).`);
+  };
+
+  const handleInsertSmartArtOnSlide = async () => {
+    try {
+      const pngDataUrl = await renderMermaidToPngDataUrl(slideMermaidCode);
+      const nextLayout: SlideLayout =
+        activeSlide?.layout === 'bullets' || activeSlide?.layout === 'title'
+          ? activeSlide.layout
+          : 'bullets';
+      updateActiveSlide({ imageDataUrl: pngDataUrl, layout: nextLayout });
+      setShowSlideSmartArt(false);
+      onNotify('Диаграмма SmartArt (Mermaid) вставлена на слайд в высоком разрешении.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Ошибка рендера диаграммы SmartArt.');
+    }
+  };
+
+  const handleInsertQrOnSlide = async () => {
+    const clean = slideQrText.trim();
+    if (!clean) return;
+    try {
+      const qrPng = await generateQrCodeDataUrl(clean);
+      const nextLayout: SlideLayout =
+        activeSlide?.layout === 'bullets' || activeSlide?.layout === 'title'
+          ? activeSlide.layout
+          : 'bullets';
+      updateActiveSlide({ imageDataUrl: qrPng, layout: nextLayout });
+      setShowSlideQr(false);
+      onNotify('QR-код вставлен на слайд (экспортируется в .pptx).');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Ошибка генерации QR-кода.');
+    }
+  };
+
+  const handleSynthesizeSlideSpeech = async () => {
+    if (!activeSlide) return;
+    const textToSpeak = (
+      activeSlide.notes?.trim() ||
+      `${activeSlide.title}. ${activeSlide.subtitle || ''}. ${activeSlide.body}`
+    ).trim();
+    if (!textToSpeak) {
+      onNotify('На слайде нет текста или заметок для озвучки.');
+      return;
+    }
+    setIsSlideTtsBusy(true);
+    try {
+      const tts = await synthesizeGeminiSpeech({ text: textToSpeak });
+      setSlideTtsUrl(tts.audioDataUrl);
+      onNotify(`Озвучка слайда №${safeIndex + 1} готова (Gemini Neural TTS).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Ошибка озвучки Gemini TTS.');
+    } finally {
+      setIsSlideTtsBusy(false);
+    }
   };
 
   const renderSlideBodyVisual = (slide: SlideDocumentItem, compact = false) => {
@@ -1356,6 +1426,38 @@ export function OmniSlidesEditor({
                 <Sigma className="h-3.5 w-3.5 text-[#C43E1C]" />
                 <span>Формула KaTeX</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSlideSmartArt((v) => !v);
+                  setShowSlideQr(false);
+                }}
+                aria-pressed={showSlideSmartArt}
+                className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 font-medium ${
+                  showSlideSmartArt
+                    ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C]'
+                    : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                }`}
+              >
+                <Network className="h-3.5 w-3.5 text-[#C43E1C]" />
+                <span>SmartArt (Mermaid)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSlideQr((v) => !v);
+                  setShowSlideSmartArt(false);
+                }}
+                aria-pressed={showSlideQr}
+                className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 font-medium ${
+                  showSlideQr
+                    ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C]'
+                    : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                }`}
+              >
+                <QrCode className="h-3.5 w-3.5 text-[#C43E1C]" />
+                <span>QR-код</span>
+              </button>
               {onAskAiForDeck && (
                 <button
                   type="button"
@@ -1630,6 +1732,17 @@ export function OmniSlidesEditor({
                 {activeSlide?.hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 <span>{activeSlide?.hidden ? 'Слайд скрыт' : 'Скрыть слайд'}</span>
               </button>
+              <span className="mx-1 h-5 w-px bg-[#D8DDE6]" />
+              <button
+                type="button"
+                disabled={isSlideTtsBusy}
+                onClick={() => void handleSynthesizeSlideSpeech()}
+                className="inline-flex items-center gap-1.5 rounded border border-[#FED7AA] bg-[#FFF7ED] px-2.5 py-1 text-[11px] font-semibold text-[#C43E1C] hover:bg-[#FFEDD5] disabled:opacity-60"
+                title="Нейронная озвучка заметок докладчика через Gemini TTS"
+              >
+                <Volume2 className="h-3.5 w-3.5" />
+                <span>{isSlideTtsBusy ? 'Синтез речи...' : 'Озвучить речь (Gemini TTS)'}</span>
+              </button>
             </>
           )}
         </div>
@@ -1671,6 +1784,116 @@ export function OmniSlidesEditor({
                 Убрать
               </button>
             )}
+          </div>
+        )}
+
+        {/* Inline SmartArt (Mermaid) Builder for Slides */}
+        {showSlideSmartArt && (
+          <div className="border-t border-[#E5E7EB] bg-[#FFF7ED]/70 px-3 py-2.5 text-xs space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="font-semibold text-[#C43E1C] mr-1">SmartArt (Mermaid):</span>
+                {MERMAID_SMARTART_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setSlideMermaidCode(preset.code)}
+                    className="rounded border border-[#FED7AA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#7C2D12] hover:bg-[#FFEDD5]"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleInsertSmartArtOnSlide()}
+                  className="rounded bg-[#C43E1C] px-2.5 py-1 font-semibold text-white hover:bg-[#A33315]"
+                >
+                  Вставить на слайд
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSlideSmartArt(false)}
+                  className="rounded border border-[#D8DDE6] bg-white p-1 text-[#475569] hover:bg-[#F1F5F9]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+              <textarea
+                rows={4}
+                value={slideMermaidCode}
+                onChange={(e) => setSlideMermaidCode(e.target.value)}
+                className="w-full rounded border border-[#D8DDE6] bg-white p-2 font-mono text-[11px] text-[#1E2430] focus:border-[#C43E1C] focus:outline-none"
+              />
+              <div className="rounded border border-[#FED7AA] bg-white p-2 max-h-40 overflow-auto">
+                <MermaidDiagram code={slideMermaidCode} />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Inline QR Code Generator for Slides */}
+        {showSlideQr && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-[#E5E7EB] bg-[#FFF7ED]/70 px-3 py-2 text-xs">
+            <span className="font-semibold text-[#C43E1C]">QR-код на слайд:</span>
+            <input
+              type="text"
+              value={slideQrText}
+              onChange={(e) => setSlideQrText(e.target.value)}
+              placeholder="Ссылка, контакт или Telegram..."
+              className="min-w-[220px] flex-1 rounded border border-[#D8DDE6] bg-white px-2.5 py-1 text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => void handleInsertQrOnSlide()}
+              className="rounded bg-[#C43E1C] px-3 py-1 font-semibold text-white hover:bg-[#A33315]"
+            >
+              Вставить QR-код
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSlideQr(false)}
+              className="rounded border border-[#D8DDE6] bg-white p-1 text-[#475569]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Gemini Neural TTS Audio Player Bar */}
+        {slideTtsUrl && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#FED7AA] bg-[#FFF7ED] px-3 py-2 text-xs">
+            <div className="flex items-center gap-2 flex-1 min-w-[240px]">
+              <Volume2 className="h-4 w-4 text-[#C43E1C] shrink-0" />
+              <span className="font-semibold text-[#7C2D12] whitespace-nowrap">
+                Озвучка слайда №{safeIndex + 1}:
+              </span>
+              <audio controls src={slideTtsUrl} className="h-8 flex-1 max-w-md" />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <a
+                href={slideTtsUrl}
+                download={`slide_${safeIndex + 1}_speech.wav`}
+                className="inline-flex items-center gap-1 rounded border border-[#FDBA74] bg-white px-2.5 py-1 text-[11px] font-medium text-[#7C2D12] hover:bg-[#FFEDD5]"
+              >
+                <Download className="h-3 w-3" />
+                <span>Скачать .wav</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  URL.revokeObjectURL(slideTtsUrl);
+                  setSlideTtsUrl(null);
+                }}
+                aria-label="Закрыть плеер озвучки"
+                className="rounded border border-[#D8DDE6] bg-white p-1 text-[#475569]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
       </div>
