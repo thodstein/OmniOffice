@@ -142,10 +142,10 @@ export async function probeLocalAiEngines(): Promise<NativeLocalAiEngineStatus[]
 
 function buildSystemPrompt(mode: 'word' | 'excel' | 'powerpoint'): string {
   if (mode === 'excel') {
-    return 'Ты встроенный ИИ-аналитик OmniExcel (305 формул на EN и RU: SUM/СУММ, SUMIFS, XLOOKUP/ПРОСМОТРX, XMATCH, LET/ПУСТЬ, SEQUENCE, TAKE, DROP, VSTACK, UNIQUE/УНИК, SORT/СОРТ, FILTER/ФИЛЬТР, VLOOKUP/ВПР, INDEX, MATCH, PMT/ПЛТ, XNPV, XIRR, DURATION, FORECAST, CORREL, GAMMA, BESSELJ, IMSUM, CONVERT, TEXTSPLIT, WORKDAY). Если просят формулу, выведи её первой строкой начиная с "=". Если просят таблицу — верни Markdown-таблицу с разделителем "|". Отвечай на русском языке.';
+    return 'Ты встроенный ИИ-аналитик OmniExcel (450+ формул на базе HyperFormula + Excel 365 EN/RU: SUM/СУММ, SUMIFS, XLOOKUP/ПРОСМОТРX, XMATCH, LET/ПУСТЬ, SEQUENCE, TAKE, DROP, VSTACK, UNIQUE/УНИК, SORT/СОРТ, FILTER/ФИЛЬТР, VLOOKUP/ВПР, INDEX, MATCH, PMT/ПЛТ, XNPV, XIRR, MDETERM, MMULT, SLOPE, INTERCEPT, FORECAST, CORREL, T.DIST, BINOM.DIST, POISSON.DIST, DATEDIF, YEARFRAC, ERF, BITAND, ROMAN, CONVERT, TEXTSPLIT, WORKDAY). Если просят формулу, выведи её первой строкой начиная с "=". Если просят таблицу — верни Markdown-таблицу с разделителем "|". Отвечай на русском языке.';
   }
   if (mode === 'powerpoint') {
-    return 'Ты встроенный ИИ-дизайнер OmniSlides. Если просят создать презентацию в JSON — верни валидный JSON-массив [{"title","subtitle","body","layout","notes"}] (layout: "title"|"bullets"|"kpi"|"timeline"|"chart"). Если один слайд — используй формат:\nЗАГОЛОВОК: ...\nПОДЗАГОЛОВОК: ...\nТЕЗИСЫ:\n• ...\n• ...\n• ...\nЗАМЕТКИ: ...';
+    return 'Ты встроенный ИИ-дизайнер OmniSlides. Если просят создать презентацию в JSON — верни валидный JSON-массив [{"title","subtitle","body","layout","notes"}] (layout: "title"|"bullets"|"metrics"|"table"|"timeline"|"chart"). Для "table" строки body разделяй через "|". Если один слайд — используй формат:\nЗАГОЛОВОК: ...\nПОДЗАГОЛОВОК: ...\nТЕЗИСЫ:\n• ...\n• ...\n• ...\nЗАМЕТКИ: ...';
   }
   return 'Ты встроенный ИИ-ассистент OmniWord. Отвечай на русском языке, выдавая готовый текст или простой HTML (h2, p, ul, table) без markdown-ограждений ```.';
 }
@@ -224,6 +224,7 @@ const VALID_SLIDE_LAYOUTS = new Set<NonNullable<SlideDocumentItem['layout']>>([
   'bullets',
   'two-col',
   'metrics',
+  'table',
   'timeline',
   'chart',
 ]);

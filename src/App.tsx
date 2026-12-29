@@ -1301,6 +1301,17 @@ export default function App() {
         pendingPrompt={pendingAiPrompt}
         onConsumePendingPrompt={() => setPendingAiPrompt(null)}
         getDocumentContext={getActiveDocumentContext}
+        getCrossSuiteContext={() => ({
+          word: wordRef.current.plainText || wordRef.current.html,
+          excel: excelRef.current.csv,
+          slides: slidesRef.current.slides
+            .map((s, idx) => `Слайд ${idx + 1}: ${s.title}\n${s.subtitle}\n${s.body}`)
+            .join('\n\n'),
+        })}
+        onSwitchMode={(mode) => {
+          setOfficeMode(mode);
+          setSection('office');
+        }}
         onInsertWordHtml={(html) => {
           setIncomingWordAppend({ id: `ai-w-${Date.now()}`, html });
           setOfficeMode('word');

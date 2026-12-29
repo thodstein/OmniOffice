@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import mammoth from 'mammoth';
 
 function escapeXml(str: string): string {
   return str
@@ -21,6 +22,8 @@ interface RunStyle {
   italic?: boolean;
   underline?: boolean;
   strike?: boolean;
+  superscript?: boolean;
+  subscript?: boolean;
   colorHex?: string;
 }
 
@@ -31,6 +34,8 @@ function renderRunXml(text: string, style: RunStyle): string {
   if (style.italic) rPrParts.push('<w:i/>');
   if (style.underline) rPrParts.push('<w:u w:val="single"/>');
   if (style.strike) rPrParts.push('<w:strike/>');
+  if (style.superscript) rPrParts.push('<w:vertAlign w:val="superscript"/>');
+  if (style.subscript) rPrParts.push('<w:vertAlign w:val="subscript"/>');
   if (style.colorHex) rPrParts.push(`<w:color w:val="${style.colorHex}"/>`);
   const rPr = rPrParts.length > 0 ? `<w:rPr>${rPrParts.join('')}</w:rPr>` : '';
   return `<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r>`;
@@ -50,6 +55,8 @@ function extractInlineRuns(node: Node, inherited: RunStyle = {}): string {
   if (tag === 'em' || tag === 'i') nextStyle.italic = true;
   if (tag === 'u') nextStyle.underline = true;
   if (tag === 's' || tag === 'del' || tag === 'strike') nextStyle.strike = true;
+  if (tag === 'sup') nextStyle.superscript = true;
+  if (tag === 'sub') nextStyle.subscript = true;
 
   const colorStyle = el.style?.color;
   if (colorStyle) {
@@ -236,9 +243,19 @@ export function plainTextToRichHtml(text: string): string {
 }
 
 /**
- * Parses a .docx ArrayBuffer directly into formatted HTML (headings, bold, italic, tables).
+ * Parses a .docx ArrayBuffer directly into semantic HTML (headings, bold, italic, tables, lists, embedded images)
+ * powered by the Mammoth.js open-source donor engine with fallback to native OpenXML XML parser.
  */
 export async function parseDocxToRichHtml(buffer: ArrayBuffer): Promise<string> {
+  try {
+    const result = await mammoth.convertToHtml({ arrayBuffer: buffer });
+    if (result?.value && result.value.trim().length > 0) {
+      return result.value;
+    }
+  } catch {
+    // Fallback cleanly to built-in JSZip OpenXML parser below
+  }
+
   const zip = await JSZip.loadAsync(buffer);
   const docFile = zip.file('word/document.xml');
   if (!docFile) return '<p></p>';

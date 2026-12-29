@@ -525,4 +525,94 @@ test('formulaEngine supports 300+ functions including LET, SEQUENCE, TAKE/DROP, 
   assert.equal(evaluateCellValue('C20', grid), '42');
 });
 
+test('Open-source donor engines: HyperFormula 450+, SheetJS XLSX/ODS, and PptxGenJS PPTX', async () => {
+  const { MERGED_EXCEL_FUNCTION_CATALOG } = await import('./formulaEngine');
+  const { buildSpreadsheetBlob } = await import('./openXmlCodecs');
+  const { buildProPptxBlob } = await import('./pptxDonorCodec');
+
+  assert.ok(
+    MERGED_EXCEL_FUNCTION_CATALOG.length >= 450,
+    `Expected >= 450 merged formulas with HyperFormula, got ${MERGED_EXCEL_FUNCTION_CATALOG.length}`
+  );
+
+  // Live HyperFormula delegation tests (statistical distributions, date diffs, finance, regression)
+  const hfGrid: Record<string, string> = {
+    A1: '-1000',
+    A2: '400',
+    A3: '500',
+    A4: '600',
+    C1: '2',
+    C2: '4',
+    C3: '6',
+    D1: '5',
+    D2: '9',
+    D3: '13',
+    E1: '=SLOPE(D1:D3, C1:C3)',
+    E2: '=RSQ(D1:D3, C1:C3)',
+    E3: '=ROUND(EFFECT(0.12, 12), 4)',
+    E4: '=ROUND(POISSON.DIST(2, 5, FALSE), 4)',
+    E5: '=ROUND(BINOM.DIST(3, 5, 0.5, FALSE), 4)',
+    E6: '=DATEDIF("2026-01-01", "2026-07-01", "M")',
+    E7: '=ROUND(YEARFRAC("2026-01-01", "2026-07-01"), 2)',
+    E8: '=LET(k, SLOPE(D1:D3, C1:C3), k * 10 + 5)',
+  };
+
+  assert.equal(evaluateCellValue('E1', hfGrid), '2');
+  assert.equal(evaluateCellValue('E2', hfGrid), '1');
+  assert.equal(evaluateCellValue('E3', hfGrid), '0.1268');
+  assert.equal(evaluateCellValue('E4', hfGrid), '0.0842');
+  assert.equal(evaluateCellValue('E5', hfGrid), '0.3125');
+  assert.equal(evaluateCellValue('E6', hfGrid), '6');
+  assert.equal(evaluateCellValue('E7', hfGrid), '0.5');
+  assert.equal(evaluateCellValue('E8', hfGrid), '25');
+
+  // SheetJS multi-sheet XLSX & ODS round-trip
+  const sheets: ExcelSheetData[] = [
+    {
+      id: 'sh-1',
+      name: 'Финплан',
+      grid: { A1: 'Статья', B1: 'Сумма', A2: 'Rust Core', B2: '1200', A3: 'Итого', B3: '=SUM(B2:B2)' },
+    },
+    {
+      id: 'sh-2',
+      name: 'KPI',
+      grid: { A1: 'Метрика', B1: 'Значение', A2: 'Охват', B2: '99.5' },
+    },
+  ];
+  const xlsxBlob = await buildSpreadsheetBlob(sheets, 'xlsx');
+  assert.ok(xlsxBlob.size > 1000, 'SheetJS XLSX blob should be non-empty');
+  const roundTrippedXlsx = await parseXlsxBuffer(await xlsxBlob.arrayBuffer());
+  assert.equal(roundTrippedXlsx.length, 2);
+  assert.equal(roundTrippedXlsx[0].grid.B3, '=SUM(B2:B2)');
+  assert.equal(roundTrippedXlsx[1].grid.A2, 'Охват');
+
+  const odsBlob = await buildSpreadsheetBlob(sheets, 'ods');
+  assert.ok(odsBlob.size > 1000, 'SheetJS ODS blob should be non-empty');
+  const roundTrippedOds = await parseXlsxBuffer(await odsBlob.arrayBuffer());
+  assert.equal(roundTrippedOds.length, 2);
+  assert.equal(roundTrippedOds[0].name, 'Финплан');
+
+  // PptxGenJS native PowerPoint export with table, chart, metrics, timeline
+  const pptxBlob = await buildProPptxBlob(
+    [
+      { id: '1', title: 'OmniOffice Pro', subtitle: 'Rust + Open-Source Donors', body: '• Word\n• Excel\n• PowerPoint', layout: 'title' },
+      { id: '2', title: 'Ключевые KPI', subtitle: 'Q4', body: '450+ | Формул HyperFormula\n10 | ИИ-инструментов\n3 | Модуля MS Office', layout: 'metrics' },
+      { id: '3', title: 'Сравнение', subtitle: 'Таблица', body: 'Модуль | Движок | Формат\nWord | Mammoth + TipTap | .docx\nExcel | HyperFormula + SheetJS | .xlsx/.ods', layout: 'table' },
+      { id: '4', title: 'График бюджета', subtitle: 'Тыс. руб.', body: 'Word | 120\nExcel | 260\nSlides | 140', layout: 'chart' },
+      { id: '5', title: 'Скрытый черновик', subtitle: 'Skip', body: '• Черновик', layout: 'bullets', hidden: true },
+    ],
+    {
+      title: 'OmniOffice Pro',
+      footerText: 'OmniOffice Confidential',
+      masterLogo: 'OMNI',
+      showSlideNumbers: true,
+    }
+  );
+  assert.ok(pptxBlob.size > 4000, `Expected PptxGenJS blob > 4000 bytes, got ${pptxBlob.size}`);
+  const pptxBytes = new Uint8Array(await pptxBlob.arrayBuffer());
+  assert.equal(pptxBytes[0], 0x50, 'PPTX should start with ZIP magic P');
+  assert.equal(pptxBytes[1], 0x4b, 'PPTX should start with ZIP magic K');
+});
+
+
 

@@ -46,6 +46,8 @@ interface AiCopilotPanelProps {
   pendingPrompt?: { id: string; prompt: string } | null;
   onConsumePendingPrompt?: () => void;
   getDocumentContext: () => string;
+  getCrossSuiteContext?: () => { word: string; excel: string; slides: string };
+  onSwitchMode?: (mode: 'word' | 'excel' | 'powerpoint') => void;
   onInsertWordHtml: (html: string) => void;
   onInsertExcelFormula: (formula: string) => void;
   onInsertExcelTable?: (rows: string[][]) => void;
@@ -228,6 +230,8 @@ export function AiCopilotPanel({
   pendingPrompt,
   onConsumePendingPrompt,
   getDocumentContext,
+  getCrossSuiteContext,
+  onSwitchMode,
   onInsertWordHtml,
   onInsertExcelFormula,
   onInsertExcelTable,
@@ -236,11 +240,20 @@ export function AiCopilotPanel({
   onNotify,
 }: AiCopilotPanelProps) {
   const [settings, setSettings] = useState<AiCopilotSettings>(() => loadAiSettings());
+  const [panelTab, setPanelTab] = useState<'chat' | 'studio'>('chat');
   const [showSettings, setShowSettings] = useState(false);
   const [showPromptLibrary, setShowPromptLibrary] = useState(false);
   const [customPrompts, setCustomPrompts] = useState<SavedPromptItem[]>(() => loadCustomPrompts());
   const [newPromptTitle, setNewPromptTitle] = useState('');
   const [newPromptBody, setNewPromptBody] = useState('');
+  const [studioTone, setStudioTone] = useState<'Деловой' | 'Юридический' | 'Краткий' | 'Маркетинг'>('Деловой');
+  const [studioLang, setStudioLang] = useState<'EN' | 'DE' | 'ZH' | 'ES'>('EN');
+  const [studioDocKind, setStudioDocKind] = useState<
+    'Коммерческое предложение' | 'Договор услуг' | 'Техническое задание' | 'Регламент'
+  >('Коммерческое предложение');
+  const [studioFormulaDesc, setStudioFormulaDesc] = useState(
+    'Посчитать сумму столбца D, где статус в столбце F равен "В бюджете", с защитой IFERROR'
+  );
   const [geminiReady, setGeminiReady] = useState<boolean>(true);
   const [localEngines, setLocalEngines] = useState<NativeLocalAiEngineStatus[]>([]);
   const [hardwareInfo, setHardwareInfo] = useState<NativeHardwareInfo | null>(null);
@@ -253,7 +266,7 @@ export function AiCopilotPanel({
       id: 'welcome-ai',
       role: 'assistant',
       providerLabel: 'Gemini Free Tier (приоритет по умолчанию)',
-      text: 'Готов помочь в Word, Excel (305 формул EN+RU и генерация таблиц) и PowerPoint (генерация слайдов и полных 4-слайдовых презентаций). По умолчанию активен бесплатный тир Gemini этого аккаунта; выше можно переключиться на локальный ИИ или Windows AI Copilot.',
+      text: 'Готов помочь в Word, Excel (450+ формул HyperFormula EN+RU и генерация таблиц) и PowerPoint (слайды, таблицы и полные презентации). Откройте вкладку «ИИ-Студия (10)» выше для 10 специализированных сценариев — включая Word → 5 слайдов, юридический аудит и конструктор формул =AI.',
     },
   ]);
 
@@ -326,9 +339,19 @@ export function AiCopilotPanel({
     }
   };
 
-  const handleSend = async (promptText?: string, actionName = 'chat') => {
+  const handleSend = async (
+    promptText?: string,
+    actionName = 'chat',
+    options?: {
+      targetMode?: 'word' | 'excel' | 'powerpoint';
+      contextOverride?: string;
+    }
+  ) => {
     const query = (promptText ?? input).trim();
     if (!query || isLoading) return;
+
+    const effectiveMode = options?.targetMode ?? activeMode;
+    setPanelTab('chat');
 
     const userMsg: AiChatMessage = {
       id: `u-${Date.now()}`,
@@ -340,7 +363,7 @@ export function AiCopilotPanel({
     setIsLoading(true);
 
     try {
-      const context = getDocumentContext();
+      const context = options?.contextOverride ?? getDocumentContext();
       const historyPayload = messages
         .filter((m) => m.id !== 'welcome-ai')
         .slice(-6)
@@ -348,18 +371,21 @@ export function AiCopilotPanel({
 
       const result = await runOfficeAiAssist({
         settings,
-        mode: activeMode,
+        mode: effectiveMode,
         action: actionName,
         prompt: query,
         documentContext: context,
         history: historyPayload,
       });
 
-      const formula = activeMode === 'excel' ? extractExcelFormulaFromAnswer(result.answer) : undefined;
-      const table = activeMode === 'excel' ? extractExcelTableFromAnswer(result.answer) : undefined;
-      const deck = activeMode === 'powerpoint' ? extractSlideDeckFromAnswer(result.answer) : undefined;
+      const formula =
+        effectiveMode === 'excel' ? extractExcelFormulaFromAnswer(result.answer) : undefined;
+      const table =
+        effectiveMode === 'excel' ? extractExcelTableFromAnswer(result.answer) : undefined;
+      const deck =
+        effectiveMode === 'powerpoint' ? extractSlideDeckFromAnswer(result.answer) : undefined;
       const slide =
-        activeMode === 'powerpoint' && !deck ? extractSlideFromAnswer(result.answer) : undefined;
+        effectiveMode === 'powerpoint' && !deck ? extractSlideFromAnswer(result.answer) : undefined;
 
       setMessages((prev) => [
         ...prev,
@@ -389,6 +415,32 @@ export function AiCopilotPanel({
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const launchStudioWorkflow = (
+    targetMode: 'word' | 'excel' | 'powerpoint',
+    actionId: string,
+    prompt: string,
+    sourceModule?: 'word' | 'excel' | 'slides'
+  ) => {
+    const cross = getCrossSuiteContext?.();
+    const ctx =
+      sourceModule && cross
+        ? cross[sourceModule]
+        : targetMode === 'word' && cross
+          ? cross.word
+          : targetMode === 'excel' && cross
+            ? cross.excel
+            : targetMode === 'powerpoint' && cross
+              ? cross.slides
+              : getDocumentContext();
+    if (targetMode !== activeMode) {
+      onSwitchMode?.(targetMode);
+    }
+    void handleSend(prompt, actionId, {
+      targetMode,
+      contextOverride: ctx,
+    });
   };
 
   useEffect(() => {
@@ -528,6 +580,36 @@ export function AiCopilotPanel({
             </button>
           );
         })}
+      </div>
+
+      {/* Mode Switcher: Live Chat vs 10 Dedicated AI Studio Workflows */}
+      <div
+        className={`grid grid-cols-2 border-b text-xs font-semibold ${
+          darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#E2E8F0] bg-white'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setPanelTab('chat')}
+          className={`py-2 text-center border-b-2 transition-colors ${
+            panelTab === 'chat'
+              ? 'border-[#185ABD] text-[#185ABD]'
+              : 'border-transparent opacity-70 hover:opacity-100'
+          }`}
+        >
+          Чат и быстрые команды
+        </button>
+        <button
+          type="button"
+          onClick={() => setPanelTab('studio')}
+          className={`py-2 text-center border-b-2 transition-colors ${
+            panelTab === 'studio'
+              ? 'border-[#185ABD] text-[#185ABD]'
+              : 'border-transparent opacity-70 hover:opacity-100'
+          }`}
+        >
+          ИИ-Студия (10)
+        </button>
       </div>
 
       {/* Collapsible Provider Configuration (No API Key inputs for Gemini!) */}
@@ -822,172 +904,464 @@ export function AiCopilotPanel({
         </div>
       )}
 
-      {/* Quick Actions for Active Editor */}
-      <div
-        className={`border-b px-3 py-2 ${
-          darkChrome ? 'border-[#334155] bg-[#1E293B]' : 'border-[#E2E8F0] bg-white'
-        }`}
-      >
-        <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide opacity-65">
-          Быстрые команды ({modeTitle})
-        </div>
-        <div className="flex flex-wrap gap-1">
-          {QUICK_ACTIONS[activeMode].map((qa) => (
+      {panelTab === 'studio' ? (
+        <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
+          <div className="text-[11px] opacity-80 leading-relaxed">
+            10 встроенных ИИ-инструментов OmniOffice (Word, Excel 450+, PowerPoint и кросс-модульная генерация). Результат готов к вставке в 1 клик.
+          </div>
+
+          {/* 1. Word Tone & Style */}
+          <div className={`rounded-md border p-2.5 space-y-2 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#CBD5E1] bg-[#F8FAFC]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">1. Тон и стиль документа</span>
+              <span className="font-mono text-[10px] font-semibold text-[#185ABD]">Word</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <select
+                value={studioTone}
+                onChange={(e) => setStudioTone(e.target.value as typeof studioTone)}
+                aria-label="Выбор тона документа"
+                className={`flex-1 rounded border px-2 py-1 text-[11px] ${darkChrome ? 'border-[#475569] bg-[#1E293B] text-white' : 'border-[#CBD5E1] bg-white'}`}
+              >
+                <option value="Деловой">Деловой (Executive)</option>
+                <option value="Юридический">Юридический строгий</option>
+                <option value="Краткий">Краткий телеграфный</option>
+                <option value="Маркетинг">Маркетинговый продающий</option>
+              </select>
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() =>
+                  launchStudioWorkflow(
+                    'word',
+                    'studio-tone',
+                    `Перепиши текущий документ Word в стиле «${studioTone}». Сохрани факты и структуру, верни чистый HTML (h2, p, ul).`,
+                    'word'
+                  )
+                }
+                className="rounded bg-[#185ABD] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C] disabled:opacity-50"
+              >
+                Переписать
+              </button>
+            </div>
+          </div>
+
+          {/* 2. Word Legal & Risk Audit */}
+          <div className={`rounded-md border p-2.5 space-y-1.5 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#CBD5E1] bg-[#F8FAFC]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">2. Юридический аудит и таблица рисков</span>
+              <span className="font-mono text-[10px] font-semibold text-[#185ABD]">Word</span>
+            </div>
+            <p className="text-[11px] opacity-75">Поиск скрытых обязательств, пробелов и противоречий с HTML-таблицей митигации.</p>
             <button
-              key={qa.id}
               type="button"
               disabled={isLoading}
-              onClick={() => void handleSend(qa.prompt, qa.id)}
-              className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
-                darkChrome
-                  ? 'border-[#475569] bg-[#0F172A] text-[#E2E8F0] hover:border-[#60A5FA]'
-                  : 'border-[#CBD5E1] bg-[#F8FAFC] text-[#1E2430] hover:border-[#185ABD] hover:bg-[#EFF6FF]'
-              }`}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'word',
+                  'studio-legal-audit',
+                  'Проведи юридический и деловой аудит документа Word: выяви 5 ключевых рисков, спорных формулировок и пробелов. Верни чистую HTML-таблицу (Риск | Критичность | Комментарий | Рекомендуемая правка).',
+                  'word'
+                )
+              }
+              className="rounded bg-[#185ABD] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C] disabled:opacity-50"
             >
-              {qa.label}
+              Запустить аудит
             </button>
-          ))}
-        </div>
-      </div>
+          </div>
 
-      {/* Chat Messages */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
-        {messages.map((msg) => (
+          {/* 3. Word Markup-Preserving Translation */}
+          <div className={`rounded-md border p-2.5 space-y-2 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#CBD5E1] bg-[#F8FAFC]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">3. Перевод с сохранением разметки</span>
+              <span className="font-mono text-[10px] font-semibold text-[#185ABD]">Word</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <select
+                value={studioLang}
+                onChange={(e) => setStudioLang(e.target.value as typeof studioLang)}
+                aria-label="Язык перевода"
+                className={`flex-1 rounded border px-2 py-1 text-[11px] ${darkChrome ? 'border-[#475569] bg-[#1E293B] text-white' : 'border-[#CBD5E1] bg-white'}`}
+              >
+                <option value="EN">Английский (EN)</option>
+                <option value="DE">Немецкий (DE)</option>
+                <option value="ZH">Китайский (ZH)</option>
+                <option value="ES">Испанский (ES)</option>
+              </select>
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() =>
+                  launchStudioWorkflow(
+                    'word',
+                    'studio-translate',
+                    `Переведи текущий документ на профессиональный язык (${studioLang}), полностью сохраняя заголовки, списки и таблицы в чистом HTML.`,
+                    'word'
+                  )
+                }
+                className="rounded bg-[#185ABD] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C] disabled:opacity-50"
+              >
+                Перевести
+              </button>
+            </div>
+          </div>
+
+          {/* 4. Word Document Generator from Scratch */}
+          <div className={`rounded-md border p-2.5 space-y-2 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#CBD5E1] bg-[#F8FAFC]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">4. Генератор документа с нуля</span>
+              <span className="font-mono text-[10px] font-semibold text-[#185ABD]">Word</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <select
+                value={studioDocKind}
+                onChange={(e) => setStudioDocKind(e.target.value as typeof studioDocKind)}
+                aria-label="Тип документа"
+                className={`flex-1 rounded border px-2 py-1 text-[11px] ${darkChrome ? 'border-[#475569] bg-[#1E293B] text-white' : 'border-[#CBD5E1] bg-white'}`}
+              >
+                <option value="Коммерческое предложение">Коммерческое предложение</option>
+                <option value="Договор услуг">Договор оказания услуг</option>
+                <option value="Техническое задание">Техническое задание (ГОСТ)</option>
+                <option value="Регламент">Корпоративный регламент</option>
+              </select>
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() =>
+                  launchStudioWorkflow(
+                    'word',
+                    'studio-doc-gen',
+                    `Сгенерируй готовый структурированный документ «${studioDocKind}» с разделами, сроками, таблицей этапов и блоком подписей в чистом HTML (h1, h2, p, ul, table).`,
+                    'word'
+                  )
+                }
+                className="rounded bg-[#185ABD] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C] disabled:opacity-50"
+              >
+                Создать
+              </button>
+            </div>
+          </div>
+
+          {/* 5. Excel Natural Language Formula Builder */}
+          <div className={`rounded-md border p-2.5 space-y-2 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#CBD5E1] bg-[#F8FAFC]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">5. Конструктор формул =AI (450+ функций)</span>
+              <span className="font-mono text-[10px] font-semibold text-[#107C41]">Excel</span>
+            </div>
+            <input
+              type="text"
+              value={studioFormulaDesc}
+              onChange={(e) => setStudioFormulaDesc(e.target.value)}
+              aria-label="Описание расчёта для формулы Excel"
+              className={`w-full rounded border px-2 py-1 text-[11px] ${darkChrome ? 'border-[#475569] bg-[#1E293B] text-white' : 'border-[#CBD5E1] bg-white'}`}
+            />
+            <button
+              type="button"
+              disabled={isLoading || !studioFormulaDesc.trim()}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'excel',
+                  'studio-formula-builder',
+                  `Напиши точную рабочую формулу Excel (совместимую с HyperFormula / Excel 365) для задачи: «${studioFormulaDesc.trim()}». Первой строкой верни ТОЛЬКО формулу начиная с "=", ниже дай краткое пояснение.`,
+                  'excel'
+                )
+              }
+              className="rounded bg-[#107C41] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535] disabled:opacity-50"
+            >
+              Собрать формулу
+            </button>
+          </div>
+
+          {/* 6. Excel Formula Debugger & Auditor */}
+          <div className={`rounded-md border p-2.5 space-y-1.5 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#CBD5E1] bg-[#F8FAFC]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">6. Отладчик и аудит формул</span>
+              <span className="font-mono text-[10px] font-semibold text-[#107C41]">Excel</span>
+            </div>
+            <p className="text-[11px] opacity-75">Находит #DIV/0!, #REF!, #VALUE!, логические ошибки и предлагает исправленную формулу.</p>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'excel',
+                  'studio-formula-debug',
+                  'Проведи аудит всех данных и формул текущего листа Excel. Найди потенциальные ошибки (#DIV/0!, #REF!, #VALUE!, несогласованность диапазонов) и предложи на первой строке исправленную защищённую формулу с IFERROR начиная с "=".',
+                  'excel'
+                )
+              }
+              className="rounded bg-[#107C41] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535] disabled:opacity-50"
+            >
+              Проверить формулы
+            </button>
+          </div>
+
+          {/* 7. Excel Smart Data Cleaning */}
+          <div className={`rounded-md border p-2.5 space-y-1.5 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#CBD5E1] bg-[#F8FAFC]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">7. Умная очистка и нормализация таблицы</span>
+              <span className="font-mono text-[10px] font-semibold text-[#107C41]">Excel</span>
+            </div>
+            <p className="text-[11px] opacity-75">Приводит категории и числа к единому формату и готовит чистую таблицу для нового листа.</p>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'excel',
+                  'studio-clean-table',
+                  'Нормализуй текущую таблицу Excel: убери лишние пробелы, унифицируй названия категорий, очисти числа от текстовых суффиксов и верни результат в виде чистой Markdown-таблицы с разделителем "|" (готовой к импорту на новый лист).',
+                  'excel'
+                )
+              }
+              className="rounded bg-[#107C41] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535] disabled:opacity-50"
+            >
+              Очистить в новый лист
+            </button>
+          </div>
+
+          {/* 8. Excel Forecast & Anomaly Detection */}
+          <div className={`rounded-md border p-2.5 space-y-1.5 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#CBD5E1] bg-[#F8FAFC]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">8. ИИ-Прогноз Q+1 и поиск аномалий</span>
+              <span className="font-mono text-[10px] font-semibold text-[#107C41]">Excel</span>
+            </div>
+            <p className="text-[11px] opacity-75">Выявляет выбросы и перерасходы в бюджете, строит прогнозную формулу FORECAST / SLOPE.</p>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'excel',
+                  'studio-forecast',
+                  'Проанализируй текущую таблицу Excel на предмет статистических аномалий и перерасходов. Первой строкой дай точную формулу прогноза =FORECAST(...) или =SLOPE(...), а ниже — список аномалий и прогноз на следующий квартал Q+1.',
+                  'excel'
+                )
+              }
+              className="rounded bg-[#107C41] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535] disabled:opacity-50"
+            >
+              Построить прогноз
+            </button>
+          </div>
+
+          {/* 9. Cross-Suite: Word -> 5-Slide Presentation */}
+          <div className={`rounded-md border p-2.5 space-y-1.5 ${darkChrome ? 'border-[#7C2D12] bg-[#1E293B]' : 'border-[#FDBA74] bg-[#FFF7ED]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">9. Документ Word → Презентация (5 слайдов)</span>
+              <span className="font-mono text-[10px] font-semibold text-[#C43E1C]">Cross-Suite</span>
+            </div>
+            <p className="text-[11px] opacity-80">Читает ваш текущий документ Word и собирает готовую 5-слайдовую презентацию (Титул, KPI, Таблица, Таймлайн, График).</p>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'powerpoint',
+                  'studio-word-to-slides',
+                  'Преобразуй приложенный документ Word в презентацию из 5 слайдов. Верни ТОЛЬКО валидный JSON-массив объектов [{"title","subtitle","body","layout","notes"}] с макетами: 1) "title", 2) "metrics" (Значение | Подпись), 3) "table" (Колонка 1 | Колонка 2 | Колонка 3), 4) "timeline" (Этап | Описание), 5) "chart" (Категория | Число).',
+                  'word'
+                )
+              }
+              className="rounded bg-[#C43E1C] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#A63417] disabled:opacity-50"
+            >
+              Word → 5 слайдов
+            </button>
+          </div>
+
+          {/* 10. PowerPoint Speaker Coach + 5 Executive Q&A */}
+          <div className={`rounded-md border p-2.5 space-y-1.5 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#CBD5E1] bg-[#F8FAFC]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">10. Репетитор докладчика + 5 сложных Q&amp;A</span>
+              <span className="font-mono text-[10px] font-semibold text-[#C43E1C]">Slides</span>
+            </div>
+            <p className="text-[11px] opacity-75">Пишет поминутный сценарий выступления по всем слайдам и 5 жёстких вопросов руководства с готовыми ответами.</p>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'powerpoint',
+                  'studio-speaker-coach',
+                  'На основе текущей презентации напиши: 1) Чёткий тайминг и речь докладчика по каждому слайду (всего 3 минуты); 2) 5 самых сложных вопросов от руководства/инвесторов с убедительными аргументированными ответами.',
+                  'slides'
+                )
+              }
+              className="rounded bg-[#C43E1C] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#A63417] disabled:opacity-50"
+            >
+              Подготовить выступление
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Quick Actions for Active Editor */}
           <div
-            key={msg.id}
-            className={`rounded-lg p-2.5 text-xs leading-relaxed ${
-              msg.role === 'user'
-                ? 'ml-6 bg-[#185ABD] text-white'
-                : darkChrome
-                  ? 'mr-2 border border-[#334155] bg-[#0F172A] text-[#E2E8F0]'
-                  : 'mr-2 border border-[#E2E8F0] bg-[#F8FAFC] text-[#1E2430]'
+            className={`border-b px-3 py-2 ${
+              darkChrome ? 'border-[#334155] bg-[#1E293B]' : 'border-[#E2E8F0] bg-white'
             }`}
           >
-            {msg.providerLabel && msg.role === 'assistant' && (
-              <div className="mb-1 text-[10px] font-semibold text-[#185ABD] dark:text-[#60A5FA]">
-                {msg.providerLabel}
-              </div>
-            )}
-            <div className="whitespace-pre-wrap break-words">{msg.text}</div>
-
-            {msg.role === 'assistant' && msg.id !== 'welcome-ai' && (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-current/10 pt-2">
-                {activeMode === 'word' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onInsertWordHtml(textToCleanHtml(msg.text));
-                      onNotify('Ответ ИИ вставлен в документ OmniWord.');
-                    }}
-                    className="inline-flex items-center gap-1 rounded bg-[#185ABD] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C]"
-                  >
-                    <FilePlus2 className="h-3 w-3" />
-                    <span>Вставить в Word</span>
-                  </button>
-                )}
-
-                {activeMode === 'excel' && msg.extractedFormula && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onInsertExcelFormula(msg.extractedFormula!);
-                      onNotify(`Формула ${msg.extractedFormula} вставлена в активную ячейку Excel.`);
-                    }}
-                    className="inline-flex items-center gap-1 rounded bg-[#107C41] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535]"
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    <span>Вставить {msg.extractedFormula.slice(0, 26)}</span>
-                  </button>
-                )}
-
-                {activeMode === 'excel' && msg.extractedTable && onInsertExcelTable && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onInsertExcelTable(msg.extractedTable!);
-                      onNotify(`Создан новый лист Excel с ИИ-таблицей (${msg.extractedTable!.length} строк).`);
-                    }}
-                    className="inline-flex items-center gap-1 rounded bg-[#107C41] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535]"
-                  >
-                    <FilePlus2 className="h-3 w-3" />
-                    <span>Создать лист Excel ({msg.extractedTable.length} строк)</span>
-                  </button>
-                )}
-
-                {activeMode === 'powerpoint' && msg.extractedDeck && onLoadSlideDeck && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onLoadSlideDeck(msg.extractedDeck!);
-                      onNotify(`ИИ-презентация из ${msg.extractedDeck!.length} слайдов загружена в OmniSlides.`);
-                    }}
-                    className="inline-flex items-center gap-1 rounded bg-[#C43E1C] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#A63417]"
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    <span>Загрузить презентацию ({msg.extractedDeck.length} сл.)</span>
-                  </button>
-                )}
-
-                {activeMode === 'powerpoint' && msg.extractedSlide && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onAppendSlide({
-                        id: `ai-slide-${Date.now()}`,
-                        title: msg.extractedSlide!.title,
-                        subtitle: msg.extractedSlide!.subtitle,
-                        body: msg.extractedSlide!.body,
-                        notes: msg.extractedSlide!.notes,
-                        layout: 'bullets',
-                        transition: 'fade',
-                      });
-                      onNotify(`ИИ-слайд «${msg.extractedSlide!.title}» добавлен в презентацию.`);
-                    }}
-                    className="inline-flex items-center gap-1 rounded bg-[#C43E1C] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#A63417]"
-                  >
-                    <FilePlus2 className="h-3 w-3" />
-                    <span>Добавить слайд</span>
-                  </button>
-                )}
-
+            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide opacity-65">
+              Быстрые команды ({modeTitle})
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {QUICK_ACTIONS[activeMode].map((qa) => (
                 <button
+                  key={qa.id}
                   type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(msg.text);
-                    setCopiedId(msg.id);
-                    window.setTimeout(() => setCopiedId(null), 1500);
-                  }}
-                  className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] ${
+                  disabled={isLoading}
+                  onClick={() => void handleSend(qa.prompt, qa.id)}
+                  className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
                     darkChrome
-                      ? 'border-[#475569] hover:bg-[#334155]'
-                      : 'border-[#CBD5E1] bg-white hover:bg-[#F1F5F9]'
+                      ? 'border-[#475569] bg-[#0F172A] text-[#E2E8F0] hover:border-[#60A5FA]'
+                      : 'border-[#CBD5E1] bg-[#F8FAFC] text-[#1E2430] hover:border-[#185ABD] hover:bg-[#EFF6FF]'
                   }`}
                 >
-                  {copiedId === msg.id ? (
-                    <Check className="h-3 w-3 text-[#16A34A]" />
-                  ) : (
-                    <ClipboardCopy className="h-3 w-3" />
-                  )}
-                  <span>{copiedId === msg.id ? 'Скопировано' : 'Копировать'}</span>
+                  {qa.label}
                 </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Chat Messages */}
+          <div className="flex-1 overflow-y-auto p-3 space-y-3">
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`rounded-lg p-2.5 text-xs leading-relaxed ${
+                  msg.role === 'user'
+                    ? 'ml-6 bg-[#185ABD] text-white'
+                    : darkChrome
+                      ? 'mr-2 border border-[#334155] bg-[#0F172A] text-[#E2E8F0]'
+                      : 'mr-2 border border-[#E2E8F0] bg-[#F8FAFC] text-[#1E2430]'
+                }`}
+              >
+                {msg.providerLabel && msg.role === 'assistant' && (
+                  <div className="mb-1 text-[10px] font-semibold text-[#185ABD] dark:text-[#60A5FA]">
+                    {msg.providerLabel}
+                  </div>
+                )}
+                <div className="whitespace-pre-wrap break-words">{msg.text}</div>
+
+                {msg.role === 'assistant' && msg.id !== 'welcome-ai' && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-current/10 pt-2">
+                    {activeMode === 'word' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onInsertWordHtml(textToCleanHtml(msg.text));
+                          onNotify('Ответ ИИ вставлен в документ OmniWord.');
+                        }}
+                        className="inline-flex items-center gap-1 rounded bg-[#185ABD] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C]"
+                      >
+                        <FilePlus2 className="h-3 w-3" />
+                        <span>Вставить в Word</span>
+                      </button>
+                    )}
+
+                    {msg.extractedFormula && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onInsertExcelFormula(msg.extractedFormula!);
+                          onNotify(`Формула ${msg.extractedFormula} вставлена в активную ячейку Excel.`);
+                        }}
+                        className="inline-flex items-center gap-1 rounded bg-[#107C41] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535]"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>Вставить {msg.extractedFormula.slice(0, 26)}</span>
+                      </button>
+                    )}
+
+                    {msg.extractedTable && onInsertExcelTable && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onInsertExcelTable(msg.extractedTable!);
+                          onNotify(`Создан новый лист Excel с ИИ-таблицей (${msg.extractedTable!.length} строк).`);
+                        }}
+                        className="inline-flex items-center gap-1 rounded bg-[#107C41] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535]"
+                      >
+                        <FilePlus2 className="h-3 w-3" />
+                        <span>Создать лист Excel ({msg.extractedTable.length} строк)</span>
+                      </button>
+                    )}
+
+                    {msg.extractedDeck && onLoadSlideDeck && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onLoadSlideDeck(msg.extractedDeck!);
+                          onNotify(`ИИ-презентация из ${msg.extractedDeck!.length} слайдов загружена в OmniSlides.`);
+                        }}
+                        className="inline-flex items-center gap-1 rounded bg-[#C43E1C] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#A63417]"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>Загрузить презентацию ({msg.extractedDeck.length} сл.)</span>
+                      </button>
+                    )}
+
+                    {msg.extractedSlide && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onAppendSlide({
+                            id: `ai-slide-${Date.now()}`,
+                            title: msg.extractedSlide!.title,
+                            subtitle: msg.extractedSlide!.subtitle,
+                            body: msg.extractedSlide!.body,
+                            notes: msg.extractedSlide!.notes,
+                            layout: 'bullets',
+                            transition: 'fade',
+                          });
+                          onNotify(`ИИ-слайд «${msg.extractedSlide!.title}» добавлен в презентацию.`);
+                        }}
+                        className="inline-flex items-center gap-1 rounded bg-[#C43E1C] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#A63417]"
+                      >
+                        <FilePlus2 className="h-3 w-3" />
+                        <span>Добавить слайд</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(msg.text);
+                        setCopiedId(msg.id);
+                        window.setTimeout(() => setCopiedId(null), 1500);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] ${
+                        darkChrome
+                          ? 'border-[#475569] hover:bg-[#334155]'
+                          : 'border-[#CBD5E1] bg-white hover:bg-[#F1F5F9]'
+                      }`}
+                    >
+                      {copiedId === msg.id ? (
+                        <Check className="h-3 w-3 text-[#16A34A]" />
+                      ) : (
+                        <ClipboardCopy className="h-3 w-3" />
+                      )}
+                      <span>{copiedId === msg.id ? 'Скопировано' : 'Копировать'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+
+            {isLoading && (
+              <div className="flex items-center gap-2 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] p-2.5 text-xs text-[#1E3A8A]">
+                <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                <span>
+                  {settings.provider === 'gemini-free'
+                    ? 'Gemini Free Tier анализирует документ...'
+                    : settings.provider === 'local-ai'
+                      ? 'Локальный ИИ генерирует ответ...'
+                      : 'Windows AI Copilot обрабатывает запрос...'}
+                </span>
               </div>
             )}
           </div>
-        ))}
-
-        {isLoading && (
-          <div className="flex items-center gap-2 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] p-2.5 text-xs text-[#1E3A8A]">
-            <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-            <span>
-              {settings.provider === 'gemini-free'
-                ? 'Gemini Free Tier анализирует документ...'
-                : settings.provider === 'local-ai'
-                  ? 'Локальный ИИ генерирует ответ...'
-                  : 'Windows AI Copilot обрабатывает запрос...'}
-            </span>
-          </div>
-        )}
-      </div>
+        </>
+      )}
 
       {/* Input Composer */}
       <form

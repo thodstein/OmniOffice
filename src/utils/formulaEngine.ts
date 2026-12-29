@@ -1,3 +1,8 @@
+import {
+  buildMergedExcelFunctionCatalog,
+  evaluateCellWithHyperFormula,
+} from './hyperFormulaBridge';
+
 export type CellGrid = Record<string, string>;
 export type NamedRangesMap = Record<string, string>;
 
@@ -3344,12 +3349,27 @@ export function evaluateCellValue(
   });
 
   if (hadCycle) return '#CYCLE!';
-  if (withRefs.includes('NaN')) return '#ERR!';
+  if (withRefs.includes('NaN')) {
+    const hfFallback = evaluateCellWithHyperFormula(cellId, grid, RU_EXCEL_FUNCTION_ALIASES, namedRanges);
+    if (hfFallback !== null) return hfFallback;
+    return '#ERR!';
+  }
 
   const computed = safeEvalArithmetic(withRefs);
-  if (!Number.isFinite(computed)) return '#ERR!';
+  if (!Number.isFinite(computed)) {
+    const hfFallback = evaluateCellWithHyperFormula(cellId, grid, RU_EXCEL_FUNCTION_ALIASES, namedRanges);
+    if (hfFallback !== null) return hfFallback;
+    return '#ERR!';
+  }
   return Number.isInteger(computed) ? String(computed) : String(Number(computed.toFixed(4)));
 }
+
+export const MERGED_EXCEL_FUNCTION_CATALOG: ExcelFunctionDoc[] = buildMergedExcelFunctionCatalog(
+  EXCEL_FUNCTION_CATALOG,
+  RU_EXCEL_FUNCTION_ALIASES
+);
+
+export const TOTAL_EXCEL_FORMULAS_COUNT = MERGED_EXCEL_FUNCTION_CATALOG.length;
 
 export function gridToCsv(grid: CellGrid, rows: number, cols: number, namedRanges?: NamedRangesMap): string {
   const lines: string[] = [];

@@ -3,7 +3,10 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import TextAlign from '@tiptap/extension-text-align';
 import { Color, TextStyle } from '@tiptap/extension-text-style';
+import FontFamily from '@tiptap/extension-font-family';
 import Highlight from '@tiptap/extension-highlight';
+import Subscript from '@tiptap/extension-subscript';
+import Superscript from '@tiptap/extension-superscript';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
@@ -27,6 +30,7 @@ import {
   FileDown,
   FilePlus2,
   FileSignature,
+  Hash,
   Heading1,
   Heading2,
   Heading3,
@@ -43,6 +47,7 @@ import {
   Mic,
   MicOff,
   Minus,
+  Paintbrush,
   Printer,
   Quote,
   Redo2,
@@ -51,18 +56,24 @@ import {
   Ruler,
   Scissors,
   Search,
+  Sigma,
   Sparkles,
   Stamp,
   Strikethrough,
+  Subscript as SubscriptIcon,
+  Superscript as SuperscriptIcon,
   Table as TableIcon,
   Trash2,
+  Type,
   Underline as UnderlineIcon,
   Undo2,
   Upload,
   Volume2,
   VolumeX,
+  Wand2,
   X,
 } from 'lucide-react';
+import { KatexFormula } from './KatexFormula';
 import { isNativeTauriRuntime, saveNativeDocument } from '../services/nativeBridge';
 import { buildRichDocxBlob, parseDocxToRichHtml, plainTextToRichHtml } from '../utils/richDocxCodec';
 import { computeLineDiff } from '../utils/versionDiff';
@@ -134,13 +145,13 @@ const DEFAULT_WORD_HTML = `<h1>Квартальный план и специфи
     </tr>
     <tr>
       <td><strong>OmniExcel</strong></td>
-      <td>305 формул (EN + RU), спарклайны, валидация списков, сводные таблицы, 3 вида графиков</td>
-      <td>.xlsx / .csv / .json</td>
+      <td>450+ формул HyperFormula (EN + RU), SheetJS (.xlsx/.xls/.ods), сценарии What-If, макросы</td>
+      <td>.xlsx / .ods / .csv / .json</td>
       <td>Windows + Android</td>
     </tr>
     <tr>
       <td><strong>OmniSlides</strong></td>
-      <td>6 тем оформления, 6 макетов (вкл. диаграммы и таймлайн), ИИ-генератор презентаций</td>
+      <td>PptxGenJS .pptx с нативными графиками и таблицами, KaTeX формулы, образец слайдов</td>
       <td>.pptx / .html</td>
       <td>Windows + Android</td>
     </tr>
@@ -360,11 +371,28 @@ export function OmniWordEditor({
   const [showSlashBar, setShowSlashBar] = useState<boolean>(false);
   const [newMergeKey, setNewMergeKey] = useState('');
   const [newMergeVal, setNewMergeVal] = useState('');
+  const [formatPainterMarks, setFormatPainterMarks] = useState<{
+    bold: boolean;
+    italic: boolean;
+    underline: boolean;
+    strike: boolean;
+    superscript: boolean;
+    subscript: boolean;
+    color?: string;
+    highlight?: string;
+  } | null>(null);
+  const [showEquationBar, setShowEquationBar] = useState(false);
+  const [equationLatex, setEquationLatex] = useState('x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}');
+  const [dropCapEnabled, setDropCapEnabled] = useState(false);
+  const [showLineNumbers, setShowLineNumbers] = useState(false);
+  const [autoCorrectEnabled, setAutoCorrectEnabled] = useState(true);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imgInputRef = useRef<HTMLInputElement | null>(null);
   const pageContainerRef = useRef<HTMLDivElement | null>(null);
   const speechRecRef = useRef<{ stop: () => void } | null>(null);
+  const formatPainterRef = useRef(formatPainterMarks);
+  formatPainterRef.current = formatPainterMarks;
 
   const editor = useEditor({
     extensions: [
@@ -373,8 +401,11 @@ export function OmniWordEditor({
         link: { openOnClick: false },
       }),
       TextStyle,
+      FontFamily,
       Color,
       Highlight.configure({ multicolor: true }),
+      Superscript,
+      Subscript,
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       Table.configure({ resizable: true }),
       TableRow,
@@ -404,6 +435,22 @@ export function OmniWordEditor({
     },
     onSelectionUpdate: ({ editor: ed }) => {
       const { from, to } = ed.state.selection;
+      if (from !== to && formatPainterRef.current && !readOnly) {
+        const m = formatPainterRef.current;
+        let chain = ed.chain().focus().unsetAllMarks();
+        if (m.bold) chain = chain.setBold();
+        if (m.italic) chain = chain.setItalic();
+        if (m.underline) chain = chain.setUnderline();
+        if (m.strike) chain = chain.setStrike();
+        if (m.superscript) chain = chain.setSuperscript();
+        if (m.subscript) chain = chain.setSubscript();
+        if (m.color) chain = chain.setColor(m.color);
+        if (m.highlight) chain = chain.setHighlight({ color: m.highlight });
+        chain.run();
+        setFormatPainterMarks(null);
+        onNotify('Формат по образцу применён к выделенному фрагменту.');
+        return;
+      }
       if (from === to || readOnly) {
         setMiniToolbarPos(null);
         return;
@@ -629,9 +676,87 @@ export function OmniWordEditor({
 
   const handleApplySmartQuotes = () => {
     if (!editor) return;
-    const nextHtml = editor.getHTML().replace(/"([^"<>]+)"/g, '«$1»');
+    let nextHtml = editor.getHTML().replace(/"([^"<>]+)"/g, '«$1»');
+    if (autoCorrectEnabled) {
+      nextHtml = nextHtml
+        .replace(/\(c\)/gi, '©')
+        .replace(/\(r\)/gi, '®')
+        .replace(/\(tm\)/gi, '™')
+        .replace(/--&gt;/g, '→')
+        .replace(/&lt;--/g, '←')
+        .replace(/\s--\s/g, ' — ')
+        .replace(/!=/g, '≠')
+        .replace(/&lt;=/g, '≤')
+        .replace(/&gt;=/g, '≥');
+    }
     editor.commands.setContent(nextHtml);
-    onNotify('Применены типографские кавычки «ёлочки».');
+    onNotify('Применены типографика «ёлочки» и автозамена спецсимволов (©, ®, →, —, ≤, ≥).');
+  };
+
+  const handleSumWordTableColumn = () => {
+    if (!editor) return;
+    const sel = window.getSelection();
+    const anchorNode = sel?.anchorNode;
+    const cellEl =
+      anchorNode instanceof Element
+        ? anchorNode.closest('td, th')
+        : anchorNode?.parentElement?.closest('td, th');
+    const rowEl = cellEl?.closest('tr');
+    const tableEl = cellEl?.closest('table');
+    if (!cellEl || !rowEl || !tableEl) {
+      onNotify('Поставьте курсор в ячейку таблицы Word для подсчёта суммы столбца.');
+      return;
+    }
+    const colIdx = Array.from(rowEl.children).indexOf(cellEl);
+    const allRows = Array.from(tableEl.querySelectorAll('tr'));
+    const curRowIdx = allRows.indexOf(rowEl);
+    let sum = 0;
+    let count = 0;
+    for (let r = 0; r < curRowIdx; r += 1) {
+      const targetCell = allRows[r]?.children[colIdx];
+      if (!targetCell) continue;
+      const cleaned = (targetCell.textContent || '').replace(/[^\d.,-]/g, '').replace(',', '.');
+      const num = Number(cleaned);
+      if (cleaned && Number.isFinite(num)) {
+        sum += num;
+        count += 1;
+      }
+    }
+    if (count === 0) {
+      onNotify('Выше текущей ячейки в этом столбце не найдено числовых значений.');
+      return;
+    }
+    const formatted = Number.isInteger(sum) ? sum.toLocaleString('ru-RU') : sum.toFixed(2);
+    editor.chain().focus().insertContent(`<strong>${formatted}</strong>`).run();
+    onNotify(`Σ Сумма столбца (${count} яч.): ${formatted}.`);
+  };
+
+  const handleInsertEquationIntoWord = () => {
+    if (!editor || !equationLatex.trim()) return;
+    const pretty = equationLatex
+      .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '($1) / ($2)')
+      .replace(/\\sqrt\{([^}]+)\}/g, '√($1)')
+      .replace(/\\pm/g, '±')
+      .replace(/\\sum_\{([^}]+)\}\^\{([^}]+)\}/g, '∑[$1..$2]')
+      .replace(/\\int_\{([^}]+)\}\^\{([^}]+)\}/g, '∫[$1..$2]')
+      .replace(/\\infty/g, '∞')
+      .replace(/\\pi/g, 'π')
+      .replace(/\\sigma/g, 'σ')
+      .replace(/\\mu/g, 'μ')
+      .replace(/\\cdot/g, '·')
+      .replace(/\\times/g, '×')
+      .replace(/\\leq/g, '≤')
+      .replace(/\\geq/g, '≥')
+      .replace(/\\neq/g, '≠');
+    editor
+      .chain()
+      .focus()
+      .insertContent(
+        `<blockquote><p><strong>Формула (LaTeX / KaTeX):</strong> <code>${pretty}</code></p></blockquote>`
+      )
+      .run();
+    setShowEquationBar(false);
+    onNotify('Математическая формула вставлена в документ.');
   };
 
   const scrollToHeading = (headingIndex: number) => {
@@ -876,7 +1001,11 @@ export function OmniWordEditor({
 
                 <select
                   value={fontFamily}
-                  onChange={(e) => setFontFamily(e.target.value as typeof fontFamily)}
+                  onChange={(e) => {
+                    const nextFont = e.target.value as typeof fontFamily;
+                    setFontFamily(nextFont);
+                    editor.chain().focus().setFontFamily(nextFont).run();
+                  }}
                   aria-label="Шрифт документа"
                   className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-xs text-[#1E2430]"
                 >
@@ -967,12 +1096,62 @@ export function OmniWordEditor({
                   </button>
                   <button
                     type="button"
+                    onClick={() => editor.chain().focus().toggleSuperscript().run()}
+                    aria-pressed={editor.isActive('superscript')}
+                    title="Надстрочный индекс (x²)"
+                    className={`rounded p-1.5 ${editor.isActive('superscript') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <SuperscriptIcon className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleSubscript().run()}
+                    aria-pressed={editor.isActive('subscript')}
+                    title="Подстрочный индекс (H₂O)"
+                    className={`rounded p-1.5 ${editor.isActive('subscript') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <SubscriptIcon className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => editor.chain().focus().toggleHighlight({ color: '#FEF08A' }).run()}
                     aria-pressed={editor.isActive('highlight')}
                     title="Маркер выделения"
                     className={`rounded p-1.5 ${editor.isActive('highlight') ? 'bg-[#FEF9C3] text-[#854D0E]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
                   >
                     <Highlighter className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (formatPainterMarks) {
+                        setFormatPainterMarks(null);
+                        onNotify('Формат по образцу отключён.');
+                        return;
+                      }
+                      const ts = editor.getAttributes('textStyle') as { color?: string };
+                      const hl = editor.getAttributes('highlight') as { color?: string };
+                      setFormatPainterMarks({
+                        bold: editor.isActive('bold'),
+                        italic: editor.isActive('italic'),
+                        underline: editor.isActive('underline'),
+                        strike: editor.isActive('strike'),
+                        superscript: editor.isActive('superscript'),
+                        subscript: editor.isActive('subscript'),
+                        color: ts?.color,
+                        highlight: hl?.color,
+                      });
+                      onNotify('Формат захвачен — выделите целевой текст для применения.');
+                    }}
+                    aria-pressed={Boolean(formatPainterMarks)}
+                    title="Формат по образцу"
+                    className={`rounded p-1.5 ${
+                      formatPainterMarks
+                        ? 'bg-[#FEF3C7] text-[#B45309] ring-1 ring-[#F59E0B]'
+                        : 'text-[#334155] hover:bg-[#F3F4F6]'
+                    }`}
+                  >
+                    <Paintbrush className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
@@ -1134,6 +1313,15 @@ export function OmniWordEditor({
                     </button>
                     <button
                       type="button"
+                      onClick={handleSumWordTableColumn}
+                      title="Вычислить сумму числовых ячеек выше в этом столбце таблицы"
+                      className="inline-flex items-center gap-1 rounded bg-[#ECFDF5] px-2 py-1 font-semibold text-[#107C41] hover:bg-[#D1FAE5] whitespace-nowrap"
+                    >
+                      <Sigma className="h-3.5 w-3.5" />
+                      <span>Сумма столбца</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => editor.chain().focus().deleteTable().run()}
                       className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#B91C1C] hover:bg-[#FEF2F2] whitespace-nowrap"
                     >
@@ -1269,6 +1457,17 @@ export function OmniWordEditor({
                 >
                   <Braces className="h-3.5 w-3.5 text-[#185ABD]" />
                   <span>Сноска [{footnoteCounter}]</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowEquationBar((v) => !v)}
+                  aria-pressed={showEquationBar}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 ${
+                    showEquationBar ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <Sigma className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Уравнение (KaTeX)</span>
                 </button>
                 <button
                   type="button"
@@ -1422,6 +1621,28 @@ export function OmniWordEditor({
                     {b.label}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => setDropCapEnabled((v) => !v)}
+                  aria-pressed={dropCapEnabled}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
+                    dropCapEnabled ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <Type className="h-3.5 w-3.5" />
+                  <span>Буквица</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowLineNumbers((v) => !v)}
+                  aria-pressed={showLineNumbers}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
+                    showLineNumbers ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <Hash className="h-3.5 w-3.5" />
+                  <span>Номера строк</span>
+                </button>
                 <div className="h-5 w-px bg-[#E2E5EC]" />
                 <input
                   type="text"
@@ -1579,6 +1800,18 @@ export function OmniWordEditor({
                 >
                   <Braces className="h-3.5 w-3.5" />
                   <span>Поля &#123;&#123;...&#125;&#125;</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoCorrectEnabled((v) => !v)}
+                  aria-pressed={autoCorrectEnabled}
+                  title="Автозамена спецсимволов (c)→©, -->→→, !=→≠, <=→≤ при типографике"
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1.5 font-medium ${
+                    autoCorrectEnabled ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <Wand2 className="h-3.5 w-3.5" />
+                  <span>Автозамена</span>
                 </button>
                 <button
                   type="button"
@@ -2109,6 +2342,59 @@ export function OmniWordEditor({
         </div>
       )}
 
+      {/* Inline KaTeX Mathematical Equation Builder Bar */}
+      {showEquationBar && !focusMode && !readingMode && (
+        <div className="no-print border-b border-[#CBD5E1] bg-[#EFF6FF]/75 px-3 py-2 text-xs space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-[#185ABD]">Конструктор уравнений KaTeX:</span>
+            {[
+              { label: 'Квадратное', tex: 'x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}' },
+              { label: 'Интеграл', tex: '\\int_{0}^{\\infty} e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}' },
+              { label: 'Сумма ряда', tex: 'S_n = \\sum_{i=1}^{n} a_i \\cdot q^{i-1}' },
+              { label: 'Ст. отклонение', tex: '\\sigma = \\sqrt{\\frac{1}{N}\\sum_{i=1}^{N}(x_i - \\mu)^2}' },
+              { label: 'Матрица 2×2', tex: '\\det(A) = a_{11}a_{22} - a_{12}a_{21}' },
+            ].map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => setEquationLatex(preset.tex)}
+                className="rounded border border-[#BFDBFE] bg-white px-2 py-0.5 text-[11px] font-medium text-[#185ABD] hover:bg-[#DBEAFE]"
+              >
+                {preset.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setShowEquationBar(false)}
+              aria-label="Закрыть конструктор уравнений"
+              className="ml-auto rounded p-0.5 text-[#64748B] hover:bg-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={equationLatex}
+              onChange={(e) => setEquationLatex(e.target.value)}
+              placeholder="Введите LaTeX формулу..."
+              aria-label="LaTeX выражение"
+              className="min-w-[220px] flex-1 rounded border border-[#CBD5E1] bg-white px-2.5 py-1 font-mono text-xs text-[#1E2430]"
+            />
+            <div className="rounded border border-[#DBEAFE] bg-white px-3 py-1 text-sm text-[#1E2430]">
+              <KatexFormula latex={equationLatex} />
+            </div>
+            <button
+              type="button"
+              onClick={handleInsertEquationIntoWord}
+              className="rounded bg-[#185ABD] px-3 py-1.5 font-semibold text-white hover:bg-[#144A9C]"
+            >
+              Вставить в документ
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Document Desk: Outline Sidebar + A4 WYSIWYG Page + Optional Comments / Version Diff */}
       <div className={`flex flex-1 min-h-0 overflow-hidden ${darkChrome ? 'bg-[#1E2430]' : ''}`}>
         {/* Live Document Outline Sidebar */}
@@ -2163,6 +2449,8 @@ export function OmniWordEditor({
                   : pageColor === 'slate'
                     ? 'bg-[#1E293B] text-[#F1F5F9] border border-[#334155]'
                     : 'bg-white text-[#1E2430] border border-[#D8DDE6]'
+            } ${
+              dropCapEnabled ? '[&_.omni-prose>p:first-of-type::first-letter]:float-left [&_.omni-prose>p:first-of-type::first-letter]:mr-2 [&_.omni-prose>p:first-of-type::first-letter]:text-5xl [&_.omni-prose>p:first-of-type::first-letter]:font-bold [&_.omni-prose>p:first-of-type::first-letter]:leading-none [&_.omni-prose>p:first-of-type::first-letter]:text-[#185ABD]' : ''
             }`}
             style={{
               fontFamily,
@@ -2170,6 +2458,16 @@ export function OmniWordEditor({
               lineHeight,
             }}
           >
+            {showLineNumbers && (
+              <div
+                aria-hidden="true"
+                className="no-print pointer-events-none select-none absolute left-2 top-16 bottom-12 flex flex-col justify-between font-mono text-[10px] tabular-nums text-[#94A3B8]/80"
+              >
+                {Array.from({ length: 24 }, (_, idx) => (
+                  <span key={idx}>{idx + 1}</span>
+                ))}
+              </div>
+            )}
             {pageBorder !== 'none' && (
               <div
                 aria-hidden="true"

@@ -480,6 +480,68 @@ export function NativeFilesHubView({
           </p>
         )}
       </section>
+
+      {/* Section 4: Integrated Open-Source Donor Engines */}
+      <section className="rounded-lg border border-[#D8DDE6] bg-white p-6 space-y-4">
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+          <h2 className="font-display text-base font-semibold text-[#1E2430]">
+            Интегрированные Open-Source доноры (ядро OmniOffice)
+          </h2>
+          <span className="font-mono text-[11px] font-semibold text-[#185ABD]">
+            7 промышленных движков
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+          {[
+            {
+              name: 'HyperFormula (Handsontable)',
+              role: 'Excel · 450+ формул',
+              desc: 'Матричные (MMULT, MDETERM), статистика (SLOPE, T.DIST, BINOM.DIST, POISSON.DIST), финансы и EN/RU алиасы.',
+            },
+            {
+              name: 'SheetJS (xlsx)',
+              role: 'Excel · .xlsx / .xls / .ods / .csv',
+              desc: 'Чтение и экспорт многолистовых книг MS Excel 97–365 и LibreOffice Calc (.ods) с сохранением формул.',
+            },
+            {
+              name: 'Mammoth.js + Rich OpenXML',
+              role: 'Word · .docx импорт/экспорт',
+              desc: 'Высокоточный импорт Word .docx (таблицы, заголовки, списки, изображения) и экспорт со шрифтами и индексами.',
+            },
+            {
+              name: 'PptxGenJS',
+              role: 'PowerPoint · .pptx экспорт',
+              desc: 'Генерация нативных презентаций PowerPoint с графиками (Bar Chart), таблицами, KPI-карточками и заметками.',
+            },
+            {
+              name: 'TipTap / ProseMirror',
+              role: 'Word · WYSIWYG редактор',
+              desc: 'Промышленный редактор с таблицами, надстрочными/подстрочными индексами, шрифтами и историей Undo/Redo.',
+            },
+            {
+              name: 'KaTeX',
+              role: 'Word + Slides · LaTeX формулы',
+              desc: 'Молниеносный рендер научных математических уравнений на полотне документа Word и слайдах PowerPoint.',
+            },
+            {
+              name: 'Rust + Tauri v2 (zip / quick-xml)',
+              role: 'Windows .exe & Android .apk',
+              desc: 'Минимальное потребление RAM, прямой доступ к диску, потоковый FNV-1a и прокси к локальным LLM.',
+            },
+          ].map((donor) => (
+            <div
+              key={donor.name}
+              className="rounded-md border border-[#E2E5EC] bg-[#F8FAFC] p-3 space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#1E2430]">{donor.name}</span>
+              </div>
+              <div className="font-mono text-[10px] font-semibold text-[#185ABD]">{donor.role}</div>
+              <p className="text-[11px] leading-relaxed text-[#525C6E]">{donor.desc}</p>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }
