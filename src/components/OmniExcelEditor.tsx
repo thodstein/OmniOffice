@@ -19,6 +19,7 @@ import {
   Combine,
   CopyCheck,
   Crosshair,
+  Database,
   Download,
   Eraser,
   FileJson,
@@ -98,6 +99,7 @@ import {
   exportGridToYaml,
   parseStructuredDataToGrid,
 } from '../utils/structuredDataDonor';
+import { ExcelSqlQueryModal } from './ExcelSqlQueryModal';
 
 export interface CellStyle {
   bold?: boolean;
@@ -394,6 +396,7 @@ export function OmniExcelEditor({
   const [casExpr, setCasExpr] = useState('det([[4, 2, 1], [0, 3, -1], [2, 1, 5]])');
   const [casMode, setCasMode] = useState<MathCasMode>('evaluate');
   const [casVar, setCasVar] = useState('x');
+  const [showSqlModal, setShowSqlModal] = useState(false);
   const [cellNotes, setCellNotes] = useState<Record<string, string>>({});
   const [showNoteEditor, setShowNoteEditor] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
@@ -2177,6 +2180,15 @@ export function OmniExcelEditor({
             </button>
             <button
               type="button"
+              onClick={() => setShowSqlModal(true)}
+              className="inline-flex items-center gap-1 rounded border border-[#107C41]/40 bg-[#F0FDF4] px-2.5 py-1.5 font-semibold text-[#107C41] hover:bg-[#DCFCE7]"
+              title="SQL-запросы Power Query прямо по активному листу (AlaSQL)"
+            >
+              <Database className="h-3.5 w-3.5" />
+              <span>SQL Query (AlaSQL)</span>
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setNoteDraft(cellNotes[`${activeSheet.id}:${selectedCell}`] || '');
                 setShowNoteEditor((v) => !v);
@@ -3865,6 +3877,33 @@ export function OmniExcelEditor({
         onSendToSlides={onSendChartImageToSlides}
         onNotify={onNotify}
       />
+
+      {/* AlaSQL Power Query SQL Analytics Modal */}
+      {showSqlModal && (() => {
+        const headers: string[] = [];
+        for (let c = 0; c < cols; c += 1) {
+          headers.push(
+            evaluateCellValue(`${colIndexToLetter(c)}1`, grid, new Set(), namedRanges) ||
+              colIndexToLetter(c)
+          );
+        }
+        const sqlRecords = collectActiveSheetRecords();
+        return (
+          <ExcelSqlQueryModal
+            open={showSqlModal}
+            sheetName={activeSheet.name}
+            headers={headers}
+            records={sqlRecords}
+            onClose={() => setShowSqlModal(false)}
+            onCreateSheetFromResult={(newName, newGrid) => {
+              const newId = `sql-${Date.now()}`;
+              setSheets((prev) => [...prev, { id: newId, name: newName, grid: newGrid }]);
+              setActiveSheetId(newId);
+            }}
+            onNotify={onNotify}
+          />
+        );
+      })()}
 
       {/* Math.js Scientific CAS & Matrix Solver Modal */}
       {showCasModal && (() => {

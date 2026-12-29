@@ -35,6 +35,7 @@ import { extractPdfTextToWordHtml } from '../utils/pdfReaderDonor';
 import { buildRichDocxBlob } from '../utils/richDocxCodec';
 import { recognizeImageOfflineOcr } from '../utils/offlineOcrDonor';
 import { sanitizeOfficeHtml } from '../utils/structuredDataDonor';
+import { AutoUpdateCard } from './AutoUpdateCard';
 
 interface NativeFilesHubViewProps {
   onOpenNativeBytes: (fileName: string, bytes: Uint8Array) => void;
@@ -316,12 +317,12 @@ export function NativeFilesHubView({
               Если не хотите ставить Rust и Android SDK на свой ПК: загрузите архив в свой репозиторий
               GitHub. Внутри уже есть workflow:
             </p>
-            <pre className="overflow-x-auto rounded bg-[#F8FAFC] border border-[#E2E5EC] px-3 py-2 font-mono text-[11px] text-[#1E2430]">
+            <pre className="whitespace-pre-wrap break-all rounded bg-[#F8FAFC] border border-[#E2E5EC] px-3 py-2 font-mono text-[11px] leading-snug text-[#1E2430]">
               .github/workflows/build-windows-android.yml
             </pre>
             <p className="text-[11px] text-[#64748B]">
-              GitHub сам скомпилирует оба файла — скачайте <code className="font-mono">.exe</code> и{' '}
-              <code className="font-mono">.apk</code> во вкладке Actions → Artifacts.
+              GitHub сам скомпилирует оба файла, посчитает <code className="font-mono">SHA256SUMS.txt</code>, создаст{' '}
+              <code className="font-mono">latest.json</code> и опубликует релиз во вкладке <strong>Releases</strong> (встроенный <code className="font-mono">GITHUB_TOKEN</code>).
             </p>
           </div>
         </div>
@@ -338,6 +339,9 @@ export function NativeFilesHubView({
           </div>
         )}
       </section>
+
+      {/* Section 1B: GitHub Releases & In-App Auto-Updater */}
+      <AutoUpdateCard onNotify={onNotify} />
 
       {/* Section 2: Native Local Disk Files (Rust FS) */}
       <section className="rounded-lg border border-[#D8DDE6] bg-white p-6 space-y-4">
@@ -717,11 +721,31 @@ export function NativeFilesHubView({
             Интегрированные Open-Source доноры (ядро OmniOffice)
           </h2>
           <span className="font-mono text-[11px] font-semibold text-[#185ABD]">
-            27 промышленных движков
+            31 промышленных движков
           </span>
         </div>
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 text-xs">
           {[
+            {
+              name: 'AlaSQL (alasql)',
+              role: 'Excel · SQL / Power Query',
+              desc: 'Полноценные аналитические SQL-запросы (SELECT, WHERE, GROUP BY, ORDER BY) прямо над листом Excel с выгрузкой в новый лист.',
+            },
+            {
+              name: 'Highlight.js (highlight.js)',
+              role: 'Word · Подсветка кода (8 языков)',
+              desc: 'Вставка блоков кода Rust, TypeScript, Python, SQL, JSON, YAML, Bash и XML с IDE-подсветкой синтаксиса и XSS-очисткой.',
+            },
+            {
+              name: 'LZ-String (lz-string)',
+              role: 'Word · Сжатые снимки (.omz)',
+              desc: 'Сверхбыстрое локальное сжатие документов в компактный формат .omz и экономия места в браузерном хранилище.',
+            },
+            {
+              name: 'Chroma.js (chroma-js)',
+              role: 'Slides · WCAG Контраст и палитра',
+              desc: 'Автоматический аудит контрастности тем презентации (AA/AAA) и генерация гармоничных цветовых акцентов в LCH.',
+            },
             {
               name: 'Apache ECharts (echarts)',
               role: 'Excel · BI-Дашборд (5 видов)',

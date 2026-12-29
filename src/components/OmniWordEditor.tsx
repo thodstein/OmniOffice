@@ -17,6 +17,7 @@ import {
   AlignJustify,
   AlignLeft,
   AlignRight,
+  Archive,
   Bold,
   BookOpen,
   Braces,
@@ -24,6 +25,7 @@ import {
   Calendar,
   Camera,
   CheckSquare,
+  Code2,
   Columns,
   Download,
   Eraser,
@@ -112,6 +114,12 @@ import { computeWordReadability } from '../utils/wordAnalytics';
 import { solveMathCasExpression, type MathCasMode } from '../utils/mathCasDonor';
 import { sanitizeOfficeHtml } from '../utils/structuredDataDonor';
 import { captureElementToPngDataUrl, recognizeImageOfflineOcr } from '../utils/offlineOcrDonor';
+import {
+  compressDocumentSnapshot,
+  HIGHLIGHT_LANGUAGES,
+  renderHighlightedCodeBlockHtml,
+  type HighlightLangId,
+} from '../utils/wave6Donors';
 
 export interface WordCommentItem {
   id: string;
@@ -441,6 +449,9 @@ export function OmniWordEditor({
   const [showWordCasBar, setShowWordCasBar] = useState(false);
   const [wordCasExpr, setWordCasExpr] = useState('120 km/h to m/s');
   const [wordCasMode, setWordCasMode] = useState<MathCasMode>('evaluate');
+  const [showCodeBar, setShowCodeBar] = useState(false);
+  const [codeLang, setCodeLang] = useState<HighlightLangId>('rust');
+  const [codeDraft, setCodeDraft] = useState('fn main() {\n    println!("OmniOffice v1.1 — Rust + Tauri v2");\n}');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imgInputRef = useRef<HTMLInputElement | null>(null);
@@ -1146,6 +1157,27 @@ export function OmniWordEditor({
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    const snap = compressDocumentSnapshot(editor.getHTML());
+                    const blob = new Blob([snap.payload], { type: 'text/plain;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${(title || 'OmniWord').replace(/\.[^.]+$/, '')}.omz`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    onNotify(
+                      `Сжатый снимок .omz сохранён (LZ-String: экономия ${snap.ratioPercent}%, ${(snap.compressedBytes / 1024).toFixed(1)} КБ).`
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                  title="Сохранить документ в ультра-компактном сжатом формате .omz (LZ-String)"
+                >
+                  <Archive className="h-3.5 w-3.5 text-[#107C41]" />
+                  <span>Сжатый .omz</span>
+                </button>
+                <button
+                  type="button"
                   disabled={isOfflineOcrBusy}
                   onClick={() => ocrInputRef.current?.click()}
                   className="inline-flex items-center gap-1.5 rounded border border-[#185ABD]/40 bg-[#EFF6FF] px-2.5 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE] whitespace-nowrap shrink-0 disabled:opacity-60"
@@ -1731,6 +1763,18 @@ export function OmniWordEditor({
                 >
                   <Calculator className="h-3.5 w-3.5 text-[#185ABD]" />
                   <span>CAS Математика</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCodeBar((v) => !v)}
+                  aria-pressed={showCodeBar}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 ${
+                    showCodeBar ? 'bg-[#0F172A] text-white font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                  title="Вставить блок кода с подсветкой синтаксиса (Highlight.js)"
+                >
+                  <Code2 className="h-3.5 w-3.5" />
+                  <span>Код (Highlight.js)</span>
                 </button>
                 <button
                   type="button"
@@ -2807,6 +2851,58 @@ export function OmniWordEditor({
               </div>
             );
           })()}
+
+          {/* Inline Highlight.js Syntax-Highlighted Code Block Bar */}
+          {showCodeBar && (
+            <div className="no-print flex flex-col gap-2 border-b border-[#D8DDE6] bg-[#F8FAFC] px-3 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-[#0F172A]">Блок кода (Highlight.js):</span>
+                  <select
+                    value={codeLang}
+                    onChange={(e) => setCodeLang(e.target.value as HighlightLangId)}
+                    aria-label="Язык программирования"
+                    className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-xs"
+                  >
+                    {HIGHLIGHT_LANGUAGES.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const codeHtml = renderHighlightedCodeBlockHtml(codeDraft, codeLang);
+                      editor.chain().focus().insertContent(codeHtml).run();
+                      setShowCodeBar(false);
+                      onNotify(`Блок кода (${codeLang}) с подсветкой Highlight.js вставлен в Word.`);
+                    }}
+                    className="rounded bg-[#0F172A] px-3 py-1 font-semibold text-white hover:bg-[#1E293B]"
+                  >
+                    Вставить в Word
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCodeBar(false)}
+                    aria-label="Закрыть панель кода"
+                    className="rounded p-1 text-[#525C6E] hover:bg-[#E2E5EC]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+              <textarea
+                value={codeDraft}
+                onChange={(e) => setCodeDraft(e.target.value)}
+                rows={3}
+                aria-label="Исходный код для вставки"
+                className="w-full rounded border border-[#CBD5E1] bg-[#0F172A] px-3 py-2 font-mono text-xs text-[#E2E8F0] focus:border-[#185ABD] focus:outline-none"
+              />
+            </div>
+          )}
         </>
       )}
 

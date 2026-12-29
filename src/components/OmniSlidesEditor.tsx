@@ -62,6 +62,7 @@ import { generateQrCodeDataUrl } from '../utils/wordDiffDonor';
 import { buildSlidesPdfBlob } from '../utils/pdfReaderDonor';
 import { generateBarcodeDataUrl, type BarcodeFormatType } from '../utils/mailMergeDonor';
 import { captureElementToPngDataUrl } from '../utils/offlineOcrDonor';
+import { analyzeSlideContrastAndPalette } from '../utils/wave6Donors';
 
 export interface SlidesDeckState {
   title: string;
@@ -1627,6 +1628,37 @@ export function OmniSlidesEditor({
                   style={{ backgroundColor: hex }}
                 />
               ))}
+
+              {(() => {
+                const bgHex = theme.bgClass.includes('bg-[#0') || theme.bgClass.includes('bg-[#1') ? '#0F172A' : '#FFFFFF';
+                const audit = analyzeSlideContrastAndPalette(theme.accentHex, bgHex);
+                return (
+                  <span
+                    className={`ml-1 inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[10px] font-semibold ${
+                      audit.level === 'AAA'
+                        ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
+                        : audit.level === 'AA'
+                          ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#185ABD]'
+                          : 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]'
+                    }`}
+                    title={`Проверка контрастности Chroma.js: ${audit.label}`}
+                  >
+                    <span>WCAG {audit.level} ({audit.ratio}:1)</span>
+                    <span className="inline-flex items-center gap-0.5">
+                      {audit.palette.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => setCustomAccent(c)}
+                          aria-label={`Гармоничный акцент ${c}`}
+                          className="h-2.5 w-2.5 rounded-full border border-black/20"
+                          style={{ backgroundColor: c }}
+                        />
+                      ))}
+                    </span>
+                  </span>
+                );
+              })()}
 
               <span className="mx-1 h-5 w-px bg-[#D8DDE6]" />
 

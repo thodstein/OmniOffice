@@ -278,6 +278,9 @@ export function AiCopilotPanel({
   const [studioMathProblem, setStudioMathProblem] = useState(
     'Рассчитай аннуитетный платёж и переплату по кредиту 2 500 000 ₽ на 60 мес. под 15% годовых с формулой Excel и LaTeX'
   );
+  const [studioSqlBrief, setStudioSqlBrief] = useState(
+    'Сгруппируй расходы по категории, посчитай сумму и отклонение Факт минус План, отсортируй по убыванию'
+  );
   const [useWebSearch, setUseWebSearch] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [ttsBusyId, setTtsBusyId] = useState<string | null>(null);
@@ -297,7 +300,7 @@ export function AiCopilotPanel({
       id: 'welcome-ai',
       role: 'assistant',
       providerLabel: 'Gemini Free Tier (стриминг · поиск · зрение · голос)',
-      text: 'Готов помочь в Word, Excel (450+ формул HyperFormula EN+RU, CAS Math.js, ECharts BI) и PowerPoint. Доступны живой стриминг, Поиск в сети с источниками, Фото/Скан OCR, голосовой ввод и нейронная озвучка. Откройте «ИИ-Студия (16)» для готовых сценариев!',
+      text: 'Готов помочь в Word, Excel (450+ формул HyperFormula EN+RU, SQL AlaSQL, CAS Math.js, ECharts BI) и PowerPoint. Доступны живой стриминг, Поиск в сети с источниками, Фото/Скан OCR, голосовой ввод и нейронная озвучка. Откройте «ИИ-Студия (18)» для готовых сценариев!',
     },
   ]);
 
@@ -790,7 +793,7 @@ export function AiCopilotPanel({
               : 'border-transparent opacity-70 hover:opacity-100'
           }`}
         >
-          ИИ-Студия (16)
+          ИИ-Студия (18)
         </button>
       </div>
 
@@ -1089,7 +1092,7 @@ export function AiCopilotPanel({
       {panelTab === 'studio' ? (
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
           <div className="text-[11px] opacity-80 leading-relaxed">
-            16 встроенных ИИ-инструментов OmniOffice (Word, Mail Merge, Excel 450+/ToolPak/CAS, PowerPoint, Cross-Suite отчёты, Mermaid SmartArt и живой Веб-поиск Google). Результат вставляется в 1 клик.
+            18 встроенных ИИ-инструментов OmniOffice (Word, Mail Merge, Excel 450+/SQL/ToolPak/CAS, PowerPoint, Cross-Suite отчёты, Mermaid SmartArt, Release Notes и Веб-поиск Google). Результат вставляется в 1 клик.
           </div>
 
           {/* 1. Word Tone & Style */}
@@ -1542,6 +1545,60 @@ export function AiCopilotPanel({
               className="rounded bg-[#185ABD] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C] disabled:opacity-50"
             >
               Рассчитать + LaTeX
+            </button>
+          </div>
+
+          {/* 17. AlaSQL Power Query SQL Generator */}
+          <div className={`rounded-md border p-2.5 space-y-2 ${darkChrome ? 'border-[#166534] bg-[#0F172A]' : 'border-[#BBF7D0] bg-[#F0FDF4]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">17. Генератор SQL / Power Query (AlaSQL)</span>
+              <span className="font-mono text-[10px] font-semibold text-[#107C41]">Excel</span>
+            </div>
+            <input
+              type="text"
+              value={studioSqlBrief}
+              onChange={(e) => setStudioSqlBrief(e.target.value)}
+              aria-label="Описание SQL-запроса для Excel"
+              className={`w-full rounded border px-2 py-1 text-[11px] ${darkChrome ? 'border-[#475569] bg-[#1E293B] text-white' : 'border-[#CBD5E1] bg-white'}`}
+            />
+            <button
+              type="button"
+              disabled={isLoading || !studioSqlBrief.trim()}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'excel',
+                  'studio-alasql-builder',
+                  `На основе заголовков и строк текущей таблицы Excel напиши точный SQL-запрос для движка AlaSQL (используй синтаксис SELECT ... FROM ? с квадратными скобками для кириллических колонок) по задаче: «${studioSqlBrief.trim()}». Верни SQL в блоке \`\`\`sql ... \`\`\` и краткое пояснение.`,
+                  'excel'
+                )
+              }
+              className="rounded bg-[#107C41] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535] disabled:opacity-50"
+            >
+              Сгенерировать SQL
+            </button>
+          </div>
+
+          {/* 18. GitHub Release Notes & Changelog Generator */}
+          <div className={`rounded-md border p-2.5 space-y-1.5 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#CBD5E1] bg-[#F8FAFC]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">18. Чейнджлог релиза для GitHub Releases</span>
+              <span className="font-mono text-[10px] font-semibold text-[#185ABD]">Word / Releases</span>
+            </div>
+            <p className="text-[11px] opacity-75">Составляет структурированное описание релиза (.exe/.msi/.apk) с ключевыми фичами и заметками обновления.</p>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'word',
+                  'studio-github-release-notes',
+                  'Подготовь профессиональный текст Release Notes для публикации на вкладке GitHub Releases (Windows .exe/.msi + Android .apk) по текущему документу OmniOffice: 1) Заголовок и краткое резюме; 2) Новые возможности; 3) Улучшения производительности и безопасности; 4) Инструкция по обновлению. Верни чистый HTML (h2, p, ul).',
+                  'word'
+                )
+              }
+              className="rounded bg-[#185ABD] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C] disabled:opacity-50"
+            >
+              Собрать Release Notes
             </button>
           </div>
         </div>

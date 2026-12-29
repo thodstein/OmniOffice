@@ -847,3 +847,106 @@ test('Wave 5 open-source donors: Math.js CAS/Matrices/Units, js-yaml + fast-xml-
   assert.equal(safe.includes('javascript:'), false);
 });
 
+test('Wave 6 open-source donors & auto-updater: semver/asset validation, AlaSQL Power Query, Highlight.js, LZ-String, and Chroma.js WCAG', async () => {
+  const {
+    normalizeGitHubRepo,
+    compareSemver,
+    isNewerVersion,
+    pickPlatformAsset,
+  } = await import('../services/autoUpdateService');
+  const {
+    executeExcelSqlQuery,
+    sqlResultToCellGrid,
+    buildDefaultSqlPresets,
+  } = await import('./sqlQueryDonor');
+  const {
+    renderHighlightedCodeBlockHtml,
+    compressDocumentSnapshot,
+    decompressDocumentSnapshot,
+    analyzeSlideContrastAndPalette,
+  } = await import('./wave6Donors');
+
+  // 1. Auto-updater repo normalization, semver & safe GitHub asset picking
+  assert.equal(normalizeGitHubRepo('owner/omnioffice'), 'owner/omnioffice');
+  assert.equal(
+    normalizeGitHubRepo('https://github.com/my-org/omni-office.git'),
+    'my-org/omni-office'
+  );
+  assert.equal(normalizeGitHubRepo('invalid-repo'), null);
+  assert.equal(normalizeGitHubRepo('https://evil.example/owner/repo'), null);
+
+  assert.equal(compareSemver('1.2.0', '1.1.0'), 1);
+  assert.equal(compareSemver('v1.1.0', '1.1.0'), 0);
+  assert.equal(isNewerVersion('v1.1.1', '1.1.0'), true);
+  assert.equal(isNewerVersion('1.0.9', '1.1.0'), false);
+
+  const assets = [
+    {
+      name: 'OmniOffice-evil.exe',
+      size: 1000,
+      downloadUrl: 'https://evil.example/OmniOffice.exe',
+      contentType: 'application/octet-stream',
+    },
+    {
+      name: 'OmniOffice_1.2.0_x64-setup.exe',
+      size: 2048000,
+      downloadUrl: 'https://github.com/my-org/omni-office/releases/download/v1.2.0/OmniOffice.exe',
+      contentType: 'application/octet-stream',
+    },
+    {
+      name: 'OmniOffice-1.2.0.apk',
+      size: 1024000,
+      downloadUrl: 'https://github.com/my-org/omni-office/releases/download/v1.2.0/OmniOffice.apk',
+      contentType: 'application/vnd.android.package-archive',
+    },
+  ];
+  assert.equal(pickPlatformAsset(assets, 'windows')?.name, 'OmniOffice_1.2.0_x64-setup.exe');
+  assert.equal(pickPlatformAsset(assets, 'android')?.name, 'OmniOffice-1.2.0.apk');
+
+  // 2. AlaSQL read-only Power Query over Excel rows with Russian headers
+  const sheetRows = [
+    { Модуль: 'Word', Категория: 'Ядро', Сумма: '120' },
+    { Модуль: 'Excel', Категория: 'Ядро', Сумма: '280' },
+    { Модуль: 'Slides', Категория: 'UI', Сумма: '150' },
+  ];
+  const aggRes = executeExcelSqlQuery(
+    'SELECT [Категория], SUM([Сумма]) AS [Итого] FROM sheet GROUP BY [Категория] ORDER BY [Итого] DESC',
+    sheetRows
+  );
+  assert.equal(aggRes.ok, true, aggRes.error);
+  assert.equal(aggRes.rowCount, 2);
+  assert.equal(aggRes.rows[0]['Категория'], 'Ядро');
+  assert.equal(aggRes.rows[0]['Итого'], 400);
+
+  const gridOut = sqlResultToCellGrid(aggRes);
+  assert.equal(gridOut.A1, 'Категория');
+  assert.equal(gridOut.B2, '400');
+
+  const blocked = executeExcelSqlQuery('DROP TABLE users', sheetRows);
+  assert.equal(blocked.ok, false);
+
+  const presets = buildDefaultSqlPresets(['Модуль', 'Категория', 'Сумма', 'Факт']);
+  assert.ok(presets.length >= 4);
+
+  // 3. Highlight.js syntax-highlighted code block + XSS safety
+  const codeHtml = renderHighlightedCodeBlockHtml(
+    'fn main() { let x = 42; }\n<script>alert(1)</script>',
+    'rust'
+  );
+  assert.ok(codeHtml.includes('hljs'), `Expected hljs class, got: ${codeHtml}`);
+  assert.equal(codeHtml.includes('<script>'), false);
+
+  // 4. LZ-String lossless snapshot compression round-trip
+  const largeDoc = JSON.stringify({ title: 'OmniOffice Wave 6', body: 'Строка данных. '.repeat(120) });
+  const packed = compressDocumentSnapshot(largeDoc);
+  assert.ok(packed.compressedBytes < packed.originalBytes, 'Expected compressed output to be smaller');
+  assert.ok(packed.ratioPercent > 20, `Expected meaningful compression ratio, got ${packed.ratioPercent}%`);
+  assert.equal(decompressDocumentSnapshot(packed.payload), largeDoc);
+
+  // 5. Chroma.js WCAG AA/AAA contrast audit & LCH harmonious palette
+  const contrast = analyzeSlideContrastAndPalette('#185ABD', '#FFFFFF');
+  assert.ok(contrast.ratio > 4.5, `Expected WCAG ratio > 4.5, got ${contrast.ratio}`);
+  assert.ok(contrast.level === 'AA' || contrast.level === 'AAA');
+  assert.equal(contrast.palette.length, 4);
+  assert.ok(contrast.palette.every((hex) => /^#[0-9a-fA-F]{6}$/.test(hex)));
+});

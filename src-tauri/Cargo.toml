@@ -1,6 +1,6 @@
 [package]
 name = "omnioffice"
-version = "1.0.0"
+version = "1.1.0"
 description = "OmniOffice — Lightweight native MS Office suite (Word, Excel, PowerPoint) for Windows and Android powered by Rust"
 authors = ["OmniOffice"]
 edition = "2021"

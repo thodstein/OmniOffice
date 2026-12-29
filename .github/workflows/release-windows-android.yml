@@ -1,0 +1,33 @@
+name: Release OmniOffice (One-Click APK & Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Номер версии релиза (например: 1.1.0, 1.2.0)'
+        required: true
+        type: string
+        default: '1.1.0'
+      prerelease:
+        description: 'Пометить как пре-релиз (Pre-release)'
+        required: false
+        type: boolean
+        default: false
+      release_notes:
+        description: 'Описание изменений для вкладки Releases и автообновления'
+        required: false
+        type: string
+        default: 'Релиз OmniOffice с автообновлением, SQL Power Query (AlaSQL), подсветкой кода (Highlight.js), сжатыми снимками (LZ-String) и анализом контраста тем (Chroma.js).'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    uses: ./.github/workflows/build-windows-android.yml
+    with:
+      version: ${{ inputs.version }}
+      publish_release: true
+      prerelease: ${{ inputs.prerelease }}
+      release_notes: ${{ inputs.release_notes }}
+    secrets: inherit

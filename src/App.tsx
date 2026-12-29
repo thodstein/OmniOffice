@@ -52,6 +52,11 @@ import {
   saveBundleToOmniOfficeFolder,
 } from './services/googleDrive';
 import { parseDocxViaRust, parsePptxViaRust, parseXlsxViaRust } from './services/nativeBridge';
+import {
+  checkForGitHubUpdate,
+  loadAutoUpdateSettings,
+  saveAutoUpdateSettings,
+} from './services/autoUpdateService';
 import type { DriveFileItem } from './types/office';
 import {
   buildPptxBlob,
@@ -358,6 +363,31 @@ export default function App() {
     const timer = window.setTimeout(() => setToastMessage(null), 5000);
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
+
+  useEffect(() => {
+    const upd = loadAutoUpdateSettings();
+    if (!upd.autoCheckOnLaunch || !upd.githubRepo) return;
+    const lastMs = upd.lastCheckedAt ? Date.parse(upd.lastCheckedAt) : 0;
+    // Check at most once every 6 hours automatically on launch
+    if (lastMs && Date.now() - lastMs < 6 * 60 * 60 * 1000) return;
+    let cancelled = false;
+    void checkForGitHubUpdate(upd.githubRepo).then((res) => {
+      if (cancelled) return;
+      saveAutoUpdateSettings({ ...upd, lastCheckedAt: new Date().toISOString() });
+      if (
+        res.status === 'update-available' &&
+        res.latestRelease &&
+        res.latestRelease.version !== upd.skippedVersion
+      ) {
+        showToast(
+          `Доступно обновление OmniOffice v${res.latestRelease.version}. Откройте «Файлы и Сборка (Rust)» для загрузки.`
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [showToast]);
 
   // Global Ctrl+K Command Palette, Ctrl+Shift+A AI Copilot & Ctrl+/ Shortcuts
   useEffect(() => {

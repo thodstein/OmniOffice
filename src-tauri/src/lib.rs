@@ -2,6 +2,7 @@ mod ai_local;
 mod openxml;
 mod pptx_native;
 mod storage;
+mod updater;
 mod workspace_bundle;
 mod xlsx_native;
 
@@ -174,6 +175,7 @@ pub fn run() {
             invoke_local_ai_native,
             launch_windows_copilot_native,
             get_system_hardware_info_native,
+            updater::get_app_update_meta_native,
         ])
         .run(tauri::generate_context!())
         .expect("Ошибка запуска нативного ядра OmniOffice");

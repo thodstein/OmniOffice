@@ -92,7 +92,7 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   };
 }
 
-const SAFE_SOURCE_DIRS = ['src', 'src-tauri', 'public', 'OmniOffice', '.github'];
+const SAFE_SOURCE_DIRS = ['src', 'src-tauri', 'public', 'OmniOffice', '.github', 'scripts'];
 const SAFE_ROOT_FILES = [
   'index.html',
   'package.json',
@@ -124,7 +124,100 @@ function addDirectoryToZip(zip: JSZip, rootDir: string, relDir: string) {
 }
 
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'omnioffice-architect' });
+  res.json({ status: 'ok', service: 'omnioffice-architect', version: '1.1.0' });
+});
+
+const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._-]{1,64}$/;
+
+app.get('/api/releases/latest', async (req, res) => {
+  const rawRepo = typeof req.query.repo === 'string' ? req.query.repo.trim() : '';
+  const cleanedRepo = rawRepo
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '');
+
+  if (!GITHUB_REPO_RE.test(cleanedRepo)) {
+    res.status(400).json({
+      error: 'Укажите корректный репозиторий GitHub в формате owner/repo.',
+    });
+    return;
+  }
+
+  try {
+    const apiUrl = `https://api.github.com/repos/${cleanedRepo}/releases/latest`;
+    const ghRes = await fetch(apiUrl, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'OmniOffice-AutoUpdater/1.1.0',
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+
+    if (ghRes.status === 404) {
+      res.status(404).json({
+        error: `В репозитории ${cleanedRepo} пока нет опубликованных релизов. Запустите workflow во вкладке Actions.`,
+        repo: cleanedRepo,
+      });
+      return;
+    }
+
+    if (!ghRes.ok) {
+      res.status(ghRes.status).json({
+        error: `GitHub API вернул статус ${ghRes.status}. Проверьте имя репозитория и его доступность.`,
+      });
+      return;
+    }
+
+    const data = (await ghRes.json()) as {
+      tag_name?: string;
+      name?: string;
+      body?: string;
+      published_at?: string;
+      html_url?: string;
+      prerelease?: boolean;
+      assets?: Array<{
+        name?: string;
+        size?: number;
+        browser_download_url?: string;
+        content_type?: string;
+      }>;
+    };
+
+    const safeAssets = Array.isArray(data.assets)
+      ? data.assets
+          .filter(
+            (a) =>
+              typeof a.name === 'string' &&
+              typeof a.browser_download_url === 'string' &&
+              a.browser_download_url.startsWith('https://github.com/')
+          )
+          .map((a) => ({
+            name: String(a.name),
+            size: Number(a.size || 0),
+            downloadUrl: String(a.browser_download_url),
+            contentType: String(a.content_type || ''),
+          }))
+      : [];
+
+    res.json({
+      repo: cleanedRepo,
+      tagName: data.tag_name || '',
+      version: (data.tag_name || '').replace(/^v/i, ''),
+      name: data.name || data.tag_name || 'Release',
+      notes: data.body || '',
+      publishedAt: data.published_at || '',
+      htmlUrl:
+        typeof data.html_url === 'string' && data.html_url.startsWith('https://github.com/')
+          ? data.html_url
+          : `https://github.com/${cleanedRepo}/releases`,
+      prerelease: Boolean(data.prerelease),
+      assets: safeAssets,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Не удалось проверить релизы на GitHub.',
+    });
+  }
 });
 
 app.get('/api/download-source-zip', async (_req, res) => {
