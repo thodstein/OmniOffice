@@ -1,0 +1,827 @@
+import { useEffect, useState } from 'react';
+import {
+  Bot,
+  Check,
+  ClipboardCopy,
+  Cpu,
+  FilePlus2,
+  Loader2,
+  Monitor,
+  RefreshCw,
+  Send,
+  Settings2,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  extractExcelFormulaFromAnswer,
+  extractExcelTableFromAnswer,
+  extractSlideDeckFromAnswer,
+  extractSlideFromAnswer,
+  fetchGeminiServerStatus,
+  handoffToWindowsCopilotApp,
+  loadAiSettings,
+  probeLocalAiEngines,
+  runOfficeAiAssist,
+  saveAiSettings,
+  type AiChatMessage,
+  type AiCopilotSettings,
+  type AiProviderId,
+} from '../services/aiCopilotService';
+import {
+  getNativeHardwareInfo,
+  type NativeHardwareInfo,
+  type NativeLocalAiEngineStatus,
+} from '../services/nativeBridge';
+import type { SlideDocumentItem } from '../utils/openXmlCodecs';
+
+interface AiCopilotPanelProps {
+  open: boolean;
+  onClose: () => void;
+  activeMode: 'word' | 'excel' | 'powerpoint';
+  darkChrome?: boolean;
+  pendingPrompt?: { id: string; prompt: string } | null;
+  onConsumePendingPrompt?: () => void;
+  getDocumentContext: () => string;
+  onInsertWordHtml: (html: string) => void;
+  onInsertExcelFormula: (formula: string) => void;
+  onInsertExcelTable?: (rows: string[][]) => void;
+  onAppendSlide: (slide: SlideDocumentItem) => void;
+  onLoadSlideDeck?: (slides: SlideDocumentItem[]) => void;
+  onNotify: (msg: string) => void;
+}
+
+const QUICK_ACTIONS: Record<
+  'word' | 'excel' | 'powerpoint',
+  Array<{ id: string; label: string; prompt: string }>
+> = {
+  word: [
+    {
+      id: 'improve',
+      label: 'Улучшить стиль',
+      prompt: 'Перепиши текущий документ в строгом деловом стиле, убери канцеляризмы и улучши читаемость. Верни чистый HTML (h2, p, ul).',
+    },
+    {
+      id: 'summary',
+      label: 'Резюме (3 пункта)',
+      prompt: 'Составь краткое управленческое резюме документа (3–5 ключевых выводов в виде маркированного списка HTML).',
+    },
+    {
+      id: 'continue',
+      label: 'Продолжить текст',
+      prompt: 'Логично продолжи текущий документ, добавив следующий содержательный раздел с практическими шагами. Верни HTML.',
+    },
+    {
+      id: 'translate',
+      label: 'Перевести на EN',
+      prompt: 'Переведи ключевое содержание документа на профессиональный деловой английский язык. Верни HTML.',
+    },
+    {
+      id: 'proofread',
+      label: 'Исправить ошибки',
+      prompt: 'Проверь орфографию, пунктуацию и стилистику текста. Выпиши список исправлений и исправленный вариант.',
+    },
+    {
+      id: 'table',
+      label: 'Таблица рисков',
+      prompt: 'На основе документа создай HTML-таблицу рисков (Риск | Вероятность | Влияние | План митигации) с 4 строками.',
+    },
+  ],
+  excel: [
+    {
+      id: 'formula-sumifs',
+      label: 'Формула SUMIFS',
+      prompt: 'Напиши рабочую формулу Excel (SUMIFS) для подсчёта суммы столбца C по строкам, где статус в столбце F равен "В бюджете". Первой строкой верни саму формулу начиная с "=".',
+    },
+    {
+      id: 'formula-xlookup',
+      label: 'Формула XLOOKUP',
+      prompt: 'Напиши рабочую формулу XLOOKUP, чтобы найти фактические расходы (столбец D) для статьи "Разработка Rust/Tauri" из столбца A. Первой строкой верни формулу начиная с "=".',
+    },
+    {
+      id: 'formula-forecast',
+      label: 'Прогноз FORECAST',
+      prompt: 'Напиши рабочую формулу Excel FORECAST для прогноза факта (D2:D6) при плане 50000 по данным C2:C6. Первой строкой верни формулу начиная с "=".',
+    },
+    {
+      id: 'analyze-sheet',
+      label: 'Анализ таблицы',
+      prompt: 'Проанализируй текущую таблицу: найди перерасходы, главные статьи бюджета, процент экономии и дай 3 рекомендации.',
+    },
+    {
+      id: 'formula-pmt',
+      label: 'Кредит PMT',
+      prompt: 'Напиши формулу ежемесячного платежа PMT для кредита 1 000 000 ₽ на 36 месяцев под 16% годовых с округлением до 2 знаков. Первой строкой верни формулу начиная с "=".',
+    },
+    {
+      id: 'gen-table',
+      label: 'Создать таблицу (ИИ)',
+      prompt: 'Создай Markdown-таблицу бюджета ИТ-проекта (Статья | Категория | План | Факт | Статус) на 6 строк с реалистичными числами без единиц измерения в числовых столбцах.',
+    },
+  ],
+  powerpoint: [
+    {
+      id: 'gen-deck-4',
+      label: 'Презентация (4 слайда)',
+      prompt:
+        'Создай презентацию из 4 слайдов по теме текущего документа и верни ТОЛЬКО JSON-массив объектов [{"title","subtitle","body","layout","notes"}]. Используй макеты: 1) "title", 2) "metrics" (строки вида Значение | Подпись), 3) "timeline" (строки вида Этап | Описание), 4) "chart" (строки вида Категория | Число).',
+    },
+    {
+      id: 'gen-exec-slide',
+      label: 'Слайд с выводами',
+      prompt: 'Создай итоговый управленческий слайд по текущей презентации с конкретными решениями и следующими шагами.',
+    },
+    {
+      id: 'gen-risks-slide',
+      label: 'Слайд рисков и ROI',
+      prompt: 'Создай слайд «Экономический эффект и управление рисками» для текущей презентации.',
+    },
+    {
+      id: 'gen-roadmap-slide',
+      label: 'Слайд Дорожная карта',
+      prompt: 'Создай слайд «Дорожная карта внедрения Q1–Q4» по теме текущей презентации.',
+    },
+    {
+      id: 'speaker-pitch',
+      label: 'Речь докладчика',
+      prompt: 'Напиши живой 60-секундный текст выступления докладчика для текущей презентации.',
+    },
+  ],
+};
+
+function textToCleanHtml(raw: string): string {
+  const cleaned = raw.replace(/^```(?:html)?\s*/i, '').replace(/```\s*$/i, '').trim();
+  if (/<(h[1-3]|p|ul|ol|table|blockquote)\b/i.test(cleaned)) {
+    return cleaned;
+  }
+  return cleaned
+    .split(/\n{2,}/)
+    .map((block) => `<p>${block.replace(/\n/g, '<br/>')}</p>`)
+    .join('');
+}
+
+export function AiCopilotPanel({
+  open,
+  onClose,
+  activeMode,
+  darkChrome = false,
+  pendingPrompt,
+  onConsumePendingPrompt,
+  getDocumentContext,
+  onInsertWordHtml,
+  onInsertExcelFormula,
+  onInsertExcelTable,
+  onAppendSlide,
+  onLoadSlideDeck,
+  onNotify,
+}: AiCopilotPanelProps) {
+  const [settings, setSettings] = useState<AiCopilotSettings>(() => loadAiSettings());
+  const [showSettings, setShowSettings] = useState(false);
+  const [geminiReady, setGeminiReady] = useState<boolean>(true);
+  const [localEngines, setLocalEngines] = useState<NativeLocalAiEngineStatus[]>([]);
+  const [hardwareInfo, setHardwareInfo] = useState<NativeHardwareInfo | null>(null);
+  const [isProbing, setIsProbing] = useState(false);
+  const [input, setInput] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<AiChatMessage[]>([
+    {
+      id: 'welcome-ai',
+      role: 'assistant',
+      providerLabel: 'Gemini Free Tier (приоритет по умолчанию)',
+      text: 'Готов помочь в Word, Excel (209 формул EN+RU и генерация таблиц) и PowerPoint (генерация слайдов и полных 4-слайдовых презентаций). По умолчанию активен бесплатный тир Gemini этого аккаунта; выше можно переключиться на локальный ИИ или Windows AI Copilot.',
+    },
+  ]);
+
+  useEffect(() => {
+    if (!open) return;
+    void fetchGeminiServerStatus().then((st) => setGeminiReady(st.geminiReady));
+    void getNativeHardwareInfo().then((hw) => setHardwareInfo(hw));
+  }, [open]);
+
+  const updateSettings = (patch: Partial<AiCopilotSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveAiSettings(next);
+      return next;
+    });
+  };
+
+  const handleProbeLocalEngines = async () => {
+    setIsProbing(true);
+    try {
+      const engines = await probeLocalAiEngines();
+      setLocalEngines(engines);
+      const found = engines.filter((e) => e.available);
+      if (found.length > 0) {
+        onNotify(`Найдено локальных ИИ-серверов: ${found.map((f) => f.name).join(', ')}.`);
+      } else {
+        onNotify('Локальные ИИ-серверы не обнаружены на 127.0.0.1. Активен Gemini Free Tier.');
+      }
+    } finally {
+      setIsProbing(false);
+    }
+  };
+
+  const handleSend = async (promptText?: string, actionName = 'chat') => {
+    const query = (promptText ?? input).trim();
+    if (!query || isLoading) return;
+
+    const userMsg: AiChatMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      text: query,
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    if (!promptText) setInput('');
+    setIsLoading(true);
+
+    try {
+      const context = getDocumentContext();
+      const historyPayload = messages
+        .filter((m) => m.id !== 'welcome-ai')
+        .slice(-6)
+        .map((m) => ({ role: m.role, text: m.text }));
+
+      const result = await runOfficeAiAssist({
+        settings,
+        mode: activeMode,
+        action: actionName,
+        prompt: query,
+        documentContext: context,
+        history: historyPayload,
+      });
+
+      const formula = activeMode === 'excel' ? extractExcelFormulaFromAnswer(result.answer) : undefined;
+      const table = activeMode === 'excel' ? extractExcelTableFromAnswer(result.answer) : undefined;
+      const deck = activeMode === 'powerpoint' ? extractSlideDeckFromAnswer(result.answer) : undefined;
+      const slide =
+        activeMode === 'powerpoint' && !deck ? extractSlideFromAnswer(result.answer) : undefined;
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: result.answer,
+          providerLabel: result.providerLabel,
+          extractedFormula: formula,
+          extractedTable: table,
+          extractedSlide: slide,
+          extractedDeck: deck,
+        },
+      ]);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Ошибка обращения к ИИ.';
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          role: 'assistant',
+          providerLabel: 'Ошибка провайдера',
+          text: errMsg,
+        },
+      ]);
+      onNotify(errMsg);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !pendingPrompt) return;
+    const promptToRun = pendingPrompt.prompt;
+    onConsumePendingPrompt?.();
+    void handleSend(promptToRun, 'inline-trigger');
+  }, [open, pendingPrompt?.id]);
+
+  const handleWindowsCopilotLaunch = async () => {
+    const ctx = getDocumentContext().slice(0, 1500);
+    const payload = input.trim()
+      ? `${input.trim()}\n\nКонтекст OmniOffice (${activeMode.toUpperCase()}):\n${ctx}`
+      : `Помоги с документом OmniOffice (${activeMode.toUpperCase()}):\n${ctx}`;
+    const msg = await handoffToWindowsCopilotApp(payload);
+    onNotify(msg);
+  };
+
+  if (!open) return null;
+
+  const providerTabs: Array<{ id: AiProviderId; label: string; icon: typeof Sparkles }> = [
+    { id: 'gemini-free', label: 'Gemini Free', icon: Sparkles },
+    { id: 'local-ai', label: 'Локальный ИИ', icon: Cpu },
+    { id: 'windows-copilot', label: 'Windows AI', icon: Monitor },
+  ];
+
+  const modeTitle =
+    activeMode === 'word'
+      ? 'OmniWord ИИ'
+      : activeMode === 'excel'
+        ? 'OmniExcel ИИ'
+        : 'OmniSlides ИИ';
+
+  return (
+    <aside
+      aria-label="Панель ИИ Copilot OmniOffice"
+      className={`no-print fixed right-0 top-11 bottom-14 md:bottom-0 z-40 flex w-full sm:w-[390px] flex-col border-l shadow-xl transition-colors ${
+        darkChrome
+          ? 'border-[#334155] bg-[#1E293B] text-[#F1F5F9]'
+          : 'border-[#CBD5E1] bg-white text-[#1E2430]'
+      }`}
+    >
+      {/* Header */}
+      <div
+        className={`flex items-center justify-between border-b px-3 py-2.5 ${
+          darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#E2E8F0] bg-[#F8FAFC]'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="flex h-7 w-7 items-center justify-center rounded bg-[#185ABD] text-white shrink-0">
+            <Bot className="h-4 w-4" aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold leading-tight truncate">{modeTitle} · Copilot</div>
+            <div className="text-[10px] opacity-75 truncate">
+              {settings.provider === 'gemini-free'
+                ? `Приоритет: Gemini Free (${settings.geminiModel})`
+                : settings.provider === 'local-ai'
+                  ? `Локальный: ${settings.localModel}`
+                  : `Windows AI: ${settings.windowsFoundryModel}`}
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowSettings((s) => !s)}
+            title="Настройки провайдеров ИИ (Gemini, Ollama, Windows AI)"
+            className={`rounded p-1.5 text-xs transition-colors ${
+              showSettings
+                ? 'bg-[#185ABD] text-white'
+                : darkChrome
+                  ? 'hover:bg-[#334155]'
+                  : 'hover:bg-[#E2E8F0]'
+            }`}
+          >
+            <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setMessages((prev) => prev.slice(0, 1))}
+            title="Очистить диалог"
+            className={`rounded p-1.5 text-xs ${darkChrome ? 'hover:bg-[#334155]' : 'hover:bg-[#E2E8F0]'}`}
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Закрыть ИИ-панель"
+            className={`rounded p-1.5 text-xs ${darkChrome ? 'hover:bg-[#334155]' : 'hover:bg-[#E2E8F0]'}`}
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* 3-Engine Provider Switcher */}
+      <div
+        className={`grid grid-cols-3 gap-1 border-b p-2 ${
+          darkChrome ? 'border-[#334155] bg-[#1E293B]' : 'border-[#E2E8F0] bg-[#F8FAFC]'
+        }`}
+      >
+        {providerTabs.map(({ id, label, icon: Icon }) => {
+          const active = settings.provider === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => updateSettings({ provider: id })}
+              className={`flex items-center justify-center gap-1 rounded px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                active
+                  ? 'bg-[#185ABD] text-white shadow-xs'
+                  : darkChrome
+                    ? 'bg-[#0F172A] text-[#CBD5E1] hover:bg-[#334155]'
+                    : 'bg-white border border-[#CBD5E1] text-[#334155] hover:bg-[#EFF6FF]'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Collapsible Provider Configuration (No API Key inputs for Gemini!) */}
+      {showSettings && (
+        <div
+          className={`border-b p-3 text-xs space-y-2.5 ${
+            darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#E2E8F0] bg-[#F8FAFC]'
+          }`}
+        >
+          {settings.provider === 'gemini-free' && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">Gemini (Бесплатный тир / этот аккаунт)</span>
+                <span
+                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                    geminiReady ? 'bg-[#DCFCE7] text-[#166534]' : 'bg-[#FEF3C7] text-[#92400E]'
+                  }`}
+                >
+                  {geminiReady ? 'Подключён' : 'Ожидает ключ среды'}
+                </span>
+              </div>
+              <label className="block space-y-1">
+                <span className="text-[11px] opacity-75">Модель бесплатного тира:</span>
+                <select
+                  value={settings.geminiModel}
+                  onChange={(e) =>
+                    updateSettings({
+                      geminiModel: e.target.value as 'gemini-helium' | 'gemini-3.5-flash-lite',
+                    })
+                  }
+                  className={`w-full rounded border px-2 py-1.5 text-xs ${
+                    darkChrome
+                      ? 'border-[#475569] bg-[#1E293B] text-white'
+                      : 'border-[#CBD5E1] bg-white text-[#1E2430]'
+                  }`}
+                >
+                  <option value="gemini-helium">gemini-helium — Основная (баланс и точность)</option>
+                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite — Сверхбыстрая</option>
+                </select>
+              </label>
+            </div>
+          )}
+
+          {settings.provider === 'local-ai' && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">Локальный ИИ (127.0.0.1)</span>
+                <button
+                  type="button"
+                  onClick={() => void handleProbeLocalEngines()}
+                  disabled={isProbing}
+                  className="inline-flex items-center gap-1 rounded border border-[#185ABD] px-2 py-0.5 text-[10px] font-semibold text-[#185ABD] hover:bg-[#EFF6FF] disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${isProbing ? 'animate-spin' : ''}`} />
+                  <span>Сканировать порты</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {[
+                  { label: 'Ollama :11434', url: 'http://127.0.0.1:11434', model: 'llama3.2' },
+                  { label: 'LM Studio :1234', url: 'http://127.0.0.1:1234', model: 'local-model' },
+                  { label: 'llama.cpp :8080', url: 'http://127.0.0.1:8080', model: 'default' },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() =>
+                      updateSettings({ localEndpoint: preset.url, localModel: preset.model })
+                    }
+                    className={`rounded border px-2 py-0.5 text-[10px] ${
+                      settings.localEndpoint === preset.url
+                        ? 'border-[#185ABD] bg-[#EFF6FF] text-[#185ABD] font-semibold'
+                        : 'border-[#CBD5E1] bg-white text-[#334155]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-1 gap-1.5">
+                <input
+                  type="text"
+                  value={settings.localEndpoint}
+                  onChange={(e) => updateSettings({ localEndpoint: e.target.value })}
+                  placeholder="http://127.0.0.1:11434"
+                  className={`w-full rounded border px-2 py-1 text-xs font-mono ${
+                    darkChrome
+                      ? 'border-[#475569] bg-[#1E293B] text-white'
+                      : 'border-[#CBD5E1] bg-white text-[#1E2430]'
+                  }`}
+                />
+                <input
+                  type="text"
+                  value={settings.localModel}
+                  onChange={(e) => updateSettings({ localModel: e.target.value })}
+                  placeholder="Модель (например: llama3.2, qwen2.5, mistral)"
+                  className={`w-full rounded border px-2 py-1 text-xs font-mono ${
+                    darkChrome
+                      ? 'border-[#475569] bg-[#1E293B] text-white'
+                      : 'border-[#CBD5E1] bg-white text-[#1E2430]'
+                  }`}
+                />
+              </div>
+              {hardwareInfo && (
+                <div
+                  className={`rounded border p-2 text-[10px] leading-relaxed ${
+                    darkChrome
+                      ? 'border-[#334155] bg-[#1E293B] text-[#CBD5E1]'
+                      : 'border-[#E2E8F0] bg-white text-[#475569]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <span>
+                      Профиль устройства: {hardwareInfo.os}/{hardwareInfo.arch} · {hardwareInfo.logicalCores} потоков
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => updateSettings({ localModel: hardwareInfo.recommendedLocalModel })}
+                      className="text-[#185ABD] hover:underline whitespace-nowrap"
+                    >
+                      Выбрать {hardwareInfo.recommendedLocalModel}
+                    </button>
+                  </div>
+                  <div className="mt-0.5 opacity-85">{hardwareInfo.advisorNote}</div>
+                </div>
+              )}
+              {localEngines.length > 0 && (
+                <div className="space-y-1 pt-1">
+                  {localEngines.map((eng) => (
+                    <div
+                      key={eng.id}
+                      className="flex items-center justify-between text-[10px] opacity-85"
+                    >
+                      <span>{eng.name}</span>
+                      <span className={eng.available ? 'text-[#16A34A] font-semibold' : 'opacity-60'}>
+                        {eng.available
+                          ? `Онлайн (${eng.detectedModels.length || 1})`
+                          : 'Офлайн'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {settings.provider === 'windows-copilot' && (
+            <div className="space-y-2">
+              <div className="font-semibold">Windows AI Copilot &amp; Foundry Local (Phi Silica)</div>
+              <p className="text-[11px] opacity-80 leading-relaxed">
+                Подключается к локальному Windows AI Foundry (:5272, NPU/ONNX) или открывает системный Windows 11 Copilot с передачей контекста документа.
+              </p>
+              <div className="grid grid-cols-1 gap-1.5">
+                <input
+                  type="text"
+                  value={settings.windowsFoundryEndpoint}
+                  onChange={(e) => updateSettings({ windowsFoundryEndpoint: e.target.value })}
+                  placeholder="http://127.0.0.1:5272"
+                  className={`w-full rounded border px-2 py-1 text-xs font-mono ${
+                    darkChrome
+                      ? 'border-[#475569] bg-[#1E293B] text-white'
+                      : 'border-[#CBD5E1] bg-white text-[#1E2430]'
+                  }`}
+                />
+                <input
+                  type="text"
+                  value={settings.windowsFoundryModel}
+                  onChange={(e) => updateSettings({ windowsFoundryModel: e.target.value })}
+                  placeholder="Phi-3.5-mini-instruct-generic-cpu"
+                  className={`w-full rounded border px-2 py-1 text-xs font-mono ${
+                    darkChrome
+                      ? 'border-[#475569] bg-[#1E293B] text-white'
+                      : 'border-[#CBD5E1] bg-white text-[#1E2430]'
+                  }`}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleWindowsCopilotLaunch()}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded bg-[#0078D4] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0063B1]"
+              >
+                <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Открыть системный Windows Copilot (Win+C)</span>
+              </button>
+            </div>
+          )}
+
+          {settings.provider !== 'gemini-free' && (
+            <label className="flex items-center gap-2 pt-1 text-[11px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.autoFallbackToGemini}
+                onChange={(e) => updateSettings({ autoFallbackToGemini: e.target.checked })}
+                className="rounded border-[#CBD5E1]"
+              />
+              <span>Автоматический резерв на Gemini Free Tier, если локальный сервер не запущен</span>
+            </label>
+          )}
+        </div>
+      )}
+
+      {/* Quick Actions for Active Editor */}
+      <div
+        className={`border-b px-3 py-2 ${
+          darkChrome ? 'border-[#334155] bg-[#1E293B]' : 'border-[#E2E8F0] bg-white'
+        }`}
+      >
+        <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide opacity-65">
+          Быстрые команды ({modeTitle})
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {QUICK_ACTIONS[activeMode].map((qa) => (
+            <button
+              key={qa.id}
+              type="button"
+              disabled={isLoading}
+              onClick={() => void handleSend(qa.prompt, qa.id)}
+              className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                darkChrome
+                  ? 'border-[#475569] bg-[#0F172A] text-[#E2E8F0] hover:border-[#60A5FA]'
+                  : 'border-[#CBD5E1] bg-[#F8FAFC] text-[#1E2430] hover:border-[#185ABD] hover:bg-[#EFF6FF]'
+              }`}
+            >
+              {qa.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Chat Messages */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {messages.map((msg) => (
+          <div
+            key={msg.id}
+            className={`rounded-lg p-2.5 text-xs leading-relaxed ${
+              msg.role === 'user'
+                ? 'ml-6 bg-[#185ABD] text-white'
+                : darkChrome
+                  ? 'mr-2 border border-[#334155] bg-[#0F172A] text-[#E2E8F0]'
+                  : 'mr-2 border border-[#E2E8F0] bg-[#F8FAFC] text-[#1E2430]'
+            }`}
+          >
+            {msg.providerLabel && msg.role === 'assistant' && (
+              <div className="mb-1 text-[10px] font-semibold text-[#185ABD] dark:text-[#60A5FA]">
+                {msg.providerLabel}
+              </div>
+            )}
+            <div className="whitespace-pre-wrap break-words">{msg.text}</div>
+
+            {msg.role === 'assistant' && msg.id !== 'welcome-ai' && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-current/10 pt-2">
+                {activeMode === 'word' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onInsertWordHtml(textToCleanHtml(msg.text));
+                      onNotify('Ответ ИИ вставлен в документ OmniWord.');
+                    }}
+                    className="inline-flex items-center gap-1 rounded bg-[#185ABD] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C]"
+                  >
+                    <FilePlus2 className="h-3 w-3" />
+                    <span>Вставить в Word</span>
+                  </button>
+                )}
+
+                {activeMode === 'excel' && msg.extractedFormula && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onInsertExcelFormula(msg.extractedFormula!);
+                      onNotify(`Формула ${msg.extractedFormula} вставлена в активную ячейку Excel.`);
+                    }}
+                    className="inline-flex items-center gap-1 rounded bg-[#107C41] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535]"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    <span>Вставить {msg.extractedFormula.slice(0, 26)}</span>
+                  </button>
+                )}
+
+                {activeMode === 'excel' && msg.extractedTable && onInsertExcelTable && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onInsertExcelTable(msg.extractedTable!);
+                      onNotify(`Создан новый лист Excel с ИИ-таблицей (${msg.extractedTable!.length} строк).`);
+                    }}
+                    className="inline-flex items-center gap-1 rounded bg-[#107C41] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535]"
+                  >
+                    <FilePlus2 className="h-3 w-3" />
+                    <span>Создать лист Excel ({msg.extractedTable.length} строк)</span>
+                  </button>
+                )}
+
+                {activeMode === 'powerpoint' && msg.extractedDeck && onLoadSlideDeck && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onLoadSlideDeck(msg.extractedDeck!);
+                      onNotify(`ИИ-презентация из ${msg.extractedDeck!.length} слайдов загружена в OmniSlides.`);
+                    }}
+                    className="inline-flex items-center gap-1 rounded bg-[#C43E1C] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#A63417]"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    <span>Загрузить презентацию ({msg.extractedDeck.length} сл.)</span>
+                  </button>
+                )}
+
+                {activeMode === 'powerpoint' && msg.extractedSlide && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAppendSlide({
+                        id: `ai-slide-${Date.now()}`,
+                        title: msg.extractedSlide!.title,
+                        subtitle: msg.extractedSlide!.subtitle,
+                        body: msg.extractedSlide!.body,
+                        notes: msg.extractedSlide!.notes,
+                        layout: 'bullets',
+                        transition: 'fade',
+                      });
+                      onNotify(`ИИ-слайд «${msg.extractedSlide!.title}» добавлен в презентацию.`);
+                    }}
+                    className="inline-flex items-center gap-1 rounded bg-[#C43E1C] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#A63417]"
+                  >
+                    <FilePlus2 className="h-3 w-3" />
+                    <span>Добавить слайд</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(msg.text);
+                    setCopiedId(msg.id);
+                    window.setTimeout(() => setCopiedId(null), 1500);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] ${
+                    darkChrome
+                      ? 'border-[#475569] hover:bg-[#334155]'
+                      : 'border-[#CBD5E1] bg-white hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  {copiedId === msg.id ? (
+                    <Check className="h-3 w-3 text-[#16A34A]" />
+                  ) : (
+                    <ClipboardCopy className="h-3 w-3" />
+                  )}
+                  <span>{copiedId === msg.id ? 'Скопировано' : 'Копировать'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+
+        {isLoading && (
+          <div className="flex items-center gap-2 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] p-2.5 text-xs text-[#1E3A8A]">
+            <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+            <span>
+              {settings.provider === 'gemini-free'
+                ? 'Gemini Free Tier анализирует документ...'
+                : settings.provider === 'local-ai'
+                  ? 'Локальный ИИ генерирует ответ...'
+                  : 'Windows AI Copilot обрабатывает запрос...'}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Input Composer */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleSend();
+        }}
+        className={`border-t p-2.5 ${
+          darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#E2E8F0] bg-[#F8FAFC]'
+        }`}
+      >
+        <div className="flex items-end gap-1.5">
+          <textarea
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void handleSend();
+              }
+            }}
+            rows={2}
+            placeholder={
+              activeMode === 'excel'
+                ? 'Опишите формулу или вопрос по таблице...'
+                : activeMode === 'powerpoint'
+                  ? 'Опишите слайд или тезисы презентации...'
+                  : 'Напишите задачу для документа Word...'
+            }
+            className={`flex-1 resize-none rounded border px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#185ABD] ${
+              darkChrome
+                ? 'border-[#475569] bg-[#1E293B] text-white placeholder:text-[#94A3B8]'
+                : 'border-[#CBD5E1] bg-white text-[#1E2430]'
+            }`}
+          />
+          <button
+            type="submit"
+            disabled={isLoading || !input.trim()}
+            aria-label="Отправить запрос ИИ"
+            className="inline-flex h-9 w-9 items-center justify-center rounded bg-[#185ABD] text-white hover:bg-[#144A9C] disabled:opacity-45 shrink-0"
+          >
+            <Send className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </form>
+    </aside>
+  );
+}

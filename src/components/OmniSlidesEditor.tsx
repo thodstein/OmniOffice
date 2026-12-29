@@ -1,0 +1,1784 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  BarChart3,
+  Columns2,
+  Copy,
+  Crosshair,
+  Download,
+  Eraser,
+  FileCode2,
+  FileText,
+  GitCommitHorizontal,
+  Grid2x2,
+  ImagePlus,
+  LayoutGrid,
+  LayoutTemplate,
+  List,
+  MessageSquareText,
+  Palette,
+  Pause,
+  PenTool,
+  Play,
+  Plus,
+  Presentation,
+  Ratio,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { isNativeTauriRuntime, saveNativeDocument } from '../services/nativeBridge';
+import {
+  buildPptxBlob,
+  parsePptxBuffer,
+  type SlideDocumentItem,
+} from '../utils/openXmlCodecs';
+import { buildSlidesHtmlHandout } from '../utils/wordAnalytics';
+
+export interface SlidesDeckState {
+  title: string;
+  slides: SlideDocumentItem[];
+  json: string;
+}
+
+interface OmniSlidesEditorProps {
+  initialTitle?: string;
+  initialSlides?: SlideDocumentItem[];
+  incomingDeck?: { id: string; title: string; slides: SlideDocumentItem[] } | null;
+  onConsumeIncoming?: () => void;
+  incomingAppendSlide?: { id: string; slide: SlideDocumentItem } | null;
+  onConsumeAppendSlide?: () => void;
+  onAskAiForDeck?: (prompt: string) => void;
+  onChangeState: (state: SlidesDeckState) => void;
+  onNotify: (msg: string) => void;
+}
+
+type SlidesRibbonTab = 'Файл' | 'Главная' | 'Вставка' | 'Дизайн и Переходы' | 'Показ слайдов';
+type SlideThemeId = 'executive' | 'midnight' | 'emerald' | 'crimson' | 'paper' | 'blueprint';
+type SlideLayout = NonNullable<SlideDocumentItem['layout']>;
+type SlideTransition = NonNullable<SlideDocumentItem['transition']>;
+
+interface SlideThemeSpec {
+  id: SlideThemeId;
+  name: string;
+  bgClass: string;
+  cardBgClass: string;
+  titleClass: string;
+  subtitleClass: string;
+  bodyClass: string;
+  accentHex: string;
+  swatchBg: string;
+  borderClass: string;
+}
+
+const SLIDE_THEMES: SlideThemeSpec[] = [
+  {
+    id: 'executive',
+    name: 'Деловая Светлая',
+    bgClass: 'bg-white',
+    cardBgClass: 'bg-[#F8FAFC] border-[#E2E8F0]',
+    titleClass: 'text-[#0F172A]',
+    subtitleClass: 'text-[#185ABD]',
+    bodyClass: 'text-[#334155]',
+    accentHex: '#185ABD',
+    swatchBg: '#FFFFFF',
+    borderClass: 'border-[#CBD5E1]',
+  },
+  {
+    id: 'midnight',
+    name: 'Тёмный Сланец',
+    bgClass: 'bg-[#0F172A]',
+    cardBgClass: 'bg-[#1E293B] border-[#334155]',
+    titleClass: 'text-white',
+    subtitleClass: 'text-[#60A5FA]',
+    bodyClass: 'text-[#CBD5E1]',
+    accentHex: '#3B82F6',
+    swatchBg: '#0F172A',
+    borderClass: 'border-[#334155]',
+  },
+  {
+    id: 'emerald',
+    name: 'Изумрудный Бизнес',
+    bgClass: 'bg-[#052E16]',
+    cardBgClass: 'bg-[#064E3B] border-[#047857]',
+    titleClass: 'text-white',
+    subtitleClass: 'text-[#6EE7B7]',
+    bodyClass: 'text-[#D1FAE5]',
+    accentHex: '#10B981',
+    swatchBg: '#064E3B',
+    borderClass: 'border-[#047857]',
+  },
+  {
+    id: 'crimson',
+    name: 'Терракота Акцент',
+    bgClass: 'bg-[#FFF7ED]',
+    cardBgClass: 'bg-white border-[#FED7AA]',
+    titleClass: 'text-[#431407]',
+    subtitleClass: 'text-[#C43E1C]',
+    bodyClass: 'text-[#7C2D12]',
+    accentHex: '#C43E1C',
+    swatchBg: '#C43E1C',
+    borderClass: 'border-[#FDBA74]',
+  },
+  {
+    id: 'paper',
+    name: 'Редакционная Бумага',
+    bgClass: 'bg-[#FAF8F5]',
+    cardBgClass: 'bg-[#F3EFE8] border-[#DFD8CC]',
+    titleClass: 'text-[#1C1917] font-serif',
+    subtitleClass: 'text-[#78716C]',
+    bodyClass: 'text-[#44403C]',
+    accentHex: '#92400E',
+    swatchBg: '#F3EFE8',
+    borderClass: 'border-[#D6CFC2]',
+  },
+  {
+    id: 'blueprint',
+    name: 'Инженерный Чертёж',
+    bgClass: 'bg-[#0C2340]',
+    cardBgClass: 'bg-[#13335A] border-[#244E82]',
+    titleClass: 'text-[#F0F9FF]',
+    subtitleClass: 'text-[#38BDF8]',
+    bodyClass: 'text-[#BAE6FD]',
+    accentHex: '#38BDF8',
+    swatchBg: '#0C2340',
+    borderClass: 'border-[#244E82]',
+  },
+];
+
+const INITIAL_SLIDES: SlideDocumentItem[] = [
+  {
+    id: 'sl-1',
+    title: 'OmniOffice — Нативный Офис',
+    subtitle: 'Windows (.exe) и Android (.apk) на ядре Rust + Tauri v2',
+    body: '• Минимальное потребление ОЗУ (~35–65 МБ вместо 300+ МБ в Electron)\n• Полная автономность: без привязки к облаку и без Google Play Services\n• Нативные форматы Microsoft Office: .docx, .xlsx, .pptx',
+    notes: 'Начните с акцента на автономность, экономию памяти и прямую совместимость с форматами Microsoft Office.',
+    layout: 'title',
+    transition: 'fade',
+  },
+  {
+    id: 'sl-2',
+    title: 'Ключевые показатели ядра Rust',
+    subtitle: 'Производительность и ресурсы на целевых платформах',
+    body: '35–65 МБ | Потребление ОЗУ в простое\n< 400 мс | Холодный старт приложения\n209 формул | Движок OmniExcel (EN + RU)\n3 движка ИИ | Gemini Free + Ollama + Windows AI',
+    notes: 'Обратите внимание аудитории на карточки KPI — каждая строка формата «Значение | Подпись» автоматически строится как блок метрики.',
+    layout: 'metrics',
+    transition: 'slide',
+  },
+  {
+    id: 'sl-3',
+    title: 'Три модуля в едином пакете',
+    subtitle: 'Сравнение десктопных и мобильных сценариев',
+    body: 'OmniWord: полноценный WYSIWYG-редактор, таблицы, изображения, структура и экспорт .docx\nOmniExcel: многолистовые книги, VLOOKUP/IFERROR, стили ячеек, сортировка, 3 вида графиков\nOmniSlides: 6 тем оформления, 4 макета, сортировщик слайдов, заметки докладчика и .pptx\nRust + Tauri v2: потоковый разбор OpenXML и атомарное сохранение без потери данных',
+    notes: 'В макете «2 колонки» строки автоматически распределяются по левой и правой карточкам.',
+    layout: 'two-col',
+    transition: 'fade',
+  },
+  {
+    id: 'sl-4',
+    title: 'План развёртывания и сборки',
+    subtitle: 'Windows 10/11 (x64) и Android 9+ (ARM64)',
+    body: '• Локальная сборка Windows: скрипт build-windows.ps1 (.exe / .msi)\n• Локальная сборка Android: скрипт build-android.sh (.apk без GMS)\n• Автоматическая CI-сборка: GitHub Actions (build-windows-android.yml)\n• Опциональный бэкап: выгрузка в «Мой диск / OmniOffice» по клику',
+    notes: 'Покажите, что пользователь получает готовые скрипты и CI-пайплайн для мгновенной сборки под обе ОС.',
+    layout: 'bullets',
+    transition: 'zoom',
+  },
+];
+
+const STORAGE_KEY_SLIDES = 'omnioffice_pro_slides_v2';
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function formatTimer(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+const SLIDE_BLUEPRINTS: Array<{
+  id: string;
+  label: string;
+  slide: Omit<SlideDocumentItem, 'id'>;
+}> = [
+  {
+    id: 'bp-roadmap',
+    label: 'Таймлайн Q1–Q4',
+    slide: {
+      title: 'Дорожная карта релиза',
+      subtitle: 'Ключевые этапы разработки Q1–Q4',
+      body: 'Q1 | Архитектура и ядро Rust\nQ2 | Редакторы Word / Excel / Slides\nQ3 | 209 формул и ИИ Copilot\nQ4 | Релиз Windows .exe и Android .apk',
+      notes: 'Подчеркните последовательность этапов и контрольные точки.',
+      layout: 'timeline',
+      transition: 'slide',
+    },
+  },
+  {
+    id: 'bp-chart',
+    label: 'Диаграмма роста',
+    slide: {
+      title: 'Динамика квартальной выручки',
+      subtitle: 'Сравнение показателей по кварталам (тыс. ₽)',
+      body: 'Q1 2026 | 420\nQ2 2026 | 680\nQ3 2026 | 940\nQ4 2026 | 1350',
+      notes: 'Визуальная диаграмма строится автоматически из строк формата «Категория | Число».',
+      layout: 'chart',
+      transition: 'fade',
+    },
+  },
+  {
+    id: 'bp-swot',
+    label: 'SWOT-анализ',
+    slide: {
+      title: 'SWOT-анализ продукта',
+      subtitle: 'Сильные и слабые стороны, возможности и риски',
+      body: 'Сильные стороны: нативное ядро Rust, 40 МБ ОЗУ, работа офлайн\nВозможности: импортозамещение и корпоративный рынок Windows/Android\nСлабые стороны: необходимость сборки под разные ABI\nУгрозы: высокая конкуренция среди облачных офисных пакетов',
+      notes: 'Пройдитесь по каждому квадранту сверху вниз.',
+      layout: 'two-col',
+      transition: 'fade',
+    },
+  },
+  {
+    id: 'bp-kpi',
+    label: 'KPI Дашборд',
+    slide: {
+      title: 'Ключевые показатели квартала',
+      subtitle: 'Операционные и финансовые метрики',
+      body: '+38% | Рост производительности\n99.9% | Стабильность работы офлайн\n50+ | Формул в движке OmniExcel\n0 ₽ | Затраты на сторонние облака',
+      notes: 'Уделите внимание экономии бюджета и росту скорости.',
+      layout: 'metrics',
+      transition: 'zoom',
+    },
+  },
+  {
+    id: 'bp-compare',
+    label: 'Сравнение',
+    slide: {
+      title: 'Сравнение архитектур',
+      subtitle: 'Rust + Tauri v2 против классических Electron-приложений',
+      body: 'OmniOffice (Rust): ~45 МБ ОЗУ, инсталлятор 8 МБ, запуск <0.4 сек\nElectron-аналоги: 320+ МБ ОЗУ, инсталлятор 140 МБ, запуск 2.5 сек\nБезопасность: атомарная запись и локальное шифрование\nЗависимость: 0% привязки к Google Play Services',
+      notes: 'Сравните потребление ресурсов и скорость отклика.',
+      layout: 'two-col',
+      transition: 'slide',
+    },
+  },
+  {
+    id: 'bp-team',
+    label: 'Команда',
+    slide: {
+      title: 'Команда и зоны ответственности',
+      subtitle: 'Распределение ключевых ролей проекта',
+      body: '• Системное ядро Rust: OpenXML-парсеры, файловая система и сборка\n• Интерфейс и UX: единый стандарт Microsoft Office (Windows + Android)\n• QA и Автотесты: проверка форматов .docx / .xlsx / .pptx и производительности',
+      notes: 'Представьте ключевых участников.',
+      layout: 'bullets',
+      transition: 'fade',
+    },
+  },
+  {
+    id: 'bp-outro',
+    label: 'Итоги и контакты',
+    slide: {
+      title: 'Спасибо за внимание!',
+      subtitle: 'Готовы к вопросам и демонстрации сборки',
+      body: '• Репозиторий и скрипты сборки: Windows (.exe) и Android (.apk)\n• Поддержка стандартов: OpenXML (.docx / .xlsx / .pptx)\n• Контакт для обратной связи: команда OmniOffice',
+      notes: 'Оставьте этот слайд на экране на время сессии вопросов и ответов.',
+      layout: 'title',
+      transition: 'fade',
+    },
+  },
+];
+
+const ACCENT_PRESETS = ['#185ABD', '#C43E1C', '#107C41', '#7C3AED', '#0284C7', '#D97706'];
+
+function buildStandaloneSlideshowHtml(title: string, slides: SlideDocumentItem[], accentHex: string): string {
+  const esc = (s: string) =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const slidesJson = JSON.stringify(slides).replace(/</g, '\\u003c');
+  return `<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${esc(title)} — Интерактивный показ OmniSlides</title>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#0f172a;color:#0f172a;height:100vh;display:flex;flex-direction:column}
+    .stage{flex:1;display:flex;align-items:center;justify-content:center;padding:24px}
+    .slide{width:100%;max-width:1040px;aspect-ratio:16/9;background:#fff;border-radius:12px;border-top:8px solid ${accentHex};padding:48px 56px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 24px 60px rgba(0,0,0,.45);overflow:auto}
+    h1{font-size:clamp(24px,3.2vw,42px);margin-bottom:10px}
+    .sub{font-size:clamp(15px,1.8vw,22px);color:${accentHex};margin-bottom:24px;font-weight:600}
+    .body p{font-size:clamp(14px,1.4vw,20px);line-height:1.65;margin-bottom:10px;color:#334155}
+    .bar{background:#020617;color:#fff;padding:10px 20px;display:flex;justify-content:space-between;align-items:center;font-size:13px}
+    button{background:${accentHex};color:#fff;border:none;border-radius:6px;padding:7px 14px;font-weight:600;cursor:pointer}
+    button:disabled{opacity:.35;cursor:default}
+  </style>
+</head>
+<body>
+  <div class="stage"><div class="slide" id="slide"></div></div>
+  <div class="bar">
+    <span id="counter"></span>
+    <div>
+      <button id="prev">← Назад</button>
+      <button id="next">Далее →</button>
+    </div>
+  </div>
+  <script>
+    const slides = ${slidesJson};
+    let idx = 0;
+    const render = () => {
+      const s = slides[idx] || {};
+      const lines = (s.body || '').split(/\\r?\\n/).filter(Boolean).map(l => '<p>' + l.replace(/</g,'&lt;') + '</p>').join('');
+      document.getElementById('slide').innerHTML =
+        '<div><h1>' + (s.title || '').replace(/</g,'&lt;') + '</h1>' +
+        '<div class="sub">' + (s.subtitle || '').replace(/</g,'&lt;') + '</div>' +
+        '<div class="body">' + lines + '</div></div>' +
+        '<div style="font-size:12px;color:#64748b;display:flex;justify-content:space-between"><span>${esc(title)}</span><span>' + (idx+1) + ' / ' + slides.length + '</span></div>';
+      document.getElementById('counter').textContent = 'Слайд ' + (idx+1) + ' из ' + slides.length + ' (← / →)';
+      document.getElementById('prev').disabled = idx === 0;
+      document.getElementById('next').disabled = idx >= slides.length - 1;
+    };
+    document.getElementById('prev').onclick = () => { if (idx > 0) { idx--; render(); } };
+    document.getElementById('next').onclick = () => { if (idx < slides.length - 1) { idx++; render(); } };
+    window.addEventListener('keydown', e => {
+      if (e.key === 'ArrowRight' || e.key === ' ') { if (idx < slides.length - 1) { idx++; render(); } }
+      if (e.key === 'ArrowLeft') { if (idx > 0) { idx--; render(); } }
+    });
+    render();
+  </script>
+</body>
+</html>`;
+}
+
+export function OmniSlidesEditor({
+  initialTitle,
+  initialSlides,
+  incomingDeck,
+  onConsumeIncoming,
+  incomingAppendSlide,
+  onConsumeAppendSlide,
+  onAskAiForDeck,
+  onChangeState,
+  onNotify,
+}: OmniSlidesEditorProps) {
+  const saved = useMemo(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_SLIDES);
+      if (!raw) return null;
+      return JSON.parse(raw) as {
+        title?: string;
+        slides?: SlideDocumentItem[];
+        themeId?: SlideThemeId;
+        customAccent?: string;
+        aspectRatio?: '16:9' | '4:3';
+      };
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const [docTitle, setDocTitle] = useState(
+    initialTitle || saved?.title || 'Презентация_OmniOffice'
+  );
+  const [slides, setSlides] = useState<SlideDocumentItem[]>(
+    initialSlides && initialSlides.length > 0
+      ? initialSlides
+      : saved?.slides && saved.slides.length > 0
+        ? saved.slides
+        : INITIAL_SLIDES
+  );
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [themeId, setThemeId] = useState<SlideThemeId>(saved?.themeId || 'executive');
+  const [customAccent, setCustomAccent] = useState<string>(saved?.customAccent || '');
+  const [aspectRatio, setAspectRatio] = useState<'16:9' | '4:3'>(saved?.aspectRatio || '16:9');
+  const [deckFont, setDeckFont] = useState<'sans' | 'serif' | 'mono'>('sans');
+  const [ribbonTab, setRibbonTab] = useState<SlidesRibbonTab>('Главная');
+  const [sorterOpen, setSorterOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(true);
+  const [presenting, setPresenting] = useState(false);
+  const [presenterNotesVisible, setPresenterNotesVisible] = useState(false);
+  const [presenterTool, setPresenterTool] = useState<'none' | 'laser' | 'pen'>('none');
+  const [laserPos, setLaserPos] = useState<{ x: number; y: number } | null>(null);
+  const [penStrokes, setPenStrokes] = useState<string[]>([]);
+  const [isDrawing, setIsDrawing] = useState(false);
+  const [autoPlay, setAutoPlay] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [transitionKey, setTransitionKey] = useState(0);
+
+  const importPptxInputRef = useRef<HTMLInputElement | null>(null);
+  const insertImageInputRef = useRef<HTMLInputElement | null>(null);
+  const presenterStageRef = useRef<HTMLDivElement | null>(null);
+
+  const safeIndex = Math.min(activeIndex, Math.max(0, slides.length - 1));
+  const activeSlide = slides[safeIndex] || slides[0];
+  const baseTheme = SLIDE_THEMES.find((t) => t.id === themeId) || SLIDE_THEMES[0];
+  const theme = useMemo(
+    () => ({ ...baseTheme, accentHex: customAccent || baseTheme.accentHex }),
+    [baseTheme, customAccent]
+  );
+
+  // Consume incoming .pptx file
+  useEffect(() => {
+    if (!incomingDeck) return;
+    const cleanTitle = incomingDeck.title.replace(/\.pptx$/i, '');
+    setDocTitle(cleanTitle || 'Презентация');
+    setSlides(
+      incomingDeck.slides.length > 0
+        ? incomingDeck.slides.map((s) => ({
+            ...s,
+            layout: s.layout || 'bullets',
+            transition: s.transition || 'fade',
+          }))
+        : INITIAL_SLIDES
+    );
+    setActiveIndex(0);
+    setSorterOpen(false);
+    onConsumeIncoming?.();
+  }, [incomingDeck, onConsumeIncoming]);
+
+  // Append cross-app KPI slide sent from OmniExcel
+  useEffect(() => {
+    if (!incomingAppendSlide) return;
+    setSlides((prev) => [...prev, incomingAppendSlide.slide]);
+    setActiveIndex(slides.length);
+    setSorterOpen(false);
+    onConsumeAppendSlide?.();
+  }, [incomingAppendSlide, onConsumeAppendSlide, slides.length]);
+
+  // Persist to localStorage and notify parent App
+  useEffect(() => {
+    const json = JSON.stringify(slides, null, 2);
+    onChangeState({ title: docTitle, slides, json });
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_SLIDES,
+        JSON.stringify({ title: docTitle, slides, themeId, customAccent, aspectRatio })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [docTitle, slides, themeId, customAccent, aspectRatio, onChangeState]);
+
+  // Trigger transition animation key & clear pen strokes on slide change
+  useEffect(() => {
+    setTransitionKey((k) => k + 1);
+    setPenStrokes([]);
+  }, [safeIndex]);
+
+  // Presenter mode timer & keyboard navigation
+  useEffect(() => {
+    if (!presenting) {
+      setAutoPlay(false);
+      setElapsedSec(0);
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPresenting(false);
+      } else if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
+        e.preventDefault();
+        setActiveIndex((idx) => Math.min(slides.length - 1, idx + 1));
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault();
+        setActiveIndex((idx) => Math.max(0, idx - 1));
+      } else if (e.key.toLowerCase() === 'n') {
+        setPresenterNotesVisible((v) => !v);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [presenting, slides.length]);
+
+  // Auto-play 5s in presenter mode
+  useEffect(() => {
+    if (!presenting || !autoPlay) return;
+    const id = window.setInterval(() => {
+      setActiveIndex((idx) => (idx + 1 >= slides.length ? 0 : idx + 1));
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [presenting, autoPlay, slides.length]);
+
+  const updateActiveSlide = (patch: Partial<SlideDocumentItem>) => {
+    setSlides((prev) =>
+      prev.map((sl, idx) => (idx === safeIndex ? { ...sl, ...patch } : sl))
+    );
+  };
+
+  const addSlide = (layout: SlideLayout = 'bullets') => {
+    const num = slides.length + 1;
+    const defaultBody =
+      layout === 'metrics'
+        ? '98% | Доступность\n42 МБ | Память ОЗУ\n0.3 сек | Отклик\n2 ОС | Windows + Android'
+        : layout === 'two-col'
+          ? 'Левый тезис 1: ключевой результат\nПравый тезис 1: план действий\nЛевый тезис 2: техническая база\nПравый тезис 2: контрольная дата'
+          : '• Первый ключевой пункт\n• Второй важный аргумент\n• Итоговый вывод слайда';
+
+    const newSlide: SlideDocumentItem = {
+      id: `sl-${Date.now()}`,
+      title: layout === 'title' ? `Раздел ${num}` : `Новый слайд ${num}`,
+      subtitle: 'Подзаголовок слайда',
+      body: defaultBody,
+      notes: '',
+      layout,
+      transition: activeSlide?.transition || 'fade',
+    };
+    const nextIdx = safeIndex + 1;
+    setSlides((prev) => [...prev.slice(0, nextIdx), newSlide, ...prev.slice(nextIdx)]);
+    setActiveIndex(nextIdx);
+    onNotify(`Добавлен слайд №${nextIdx + 1}.`);
+  };
+
+  const duplicateSlide = (idxToDup: number = safeIndex) => {
+    const src = slides[idxToDup];
+    if (!src) return;
+    const copy: SlideDocumentItem = {
+      ...src,
+      id: `sl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: `${src.title} (копия)`,
+    };
+    setSlides((prev) => [
+      ...prev.slice(0, idxToDup + 1),
+      copy,
+      ...prev.slice(idxToDup + 1),
+    ]);
+    setActiveIndex(idxToDup + 1);
+    onNotify('Слайд дублирован.');
+  };
+
+  const deleteSlide = (idxToDel: number = safeIndex) => {
+    if (slides.length <= 1) {
+      onNotify('В презентации должен оставаться хотя бы один слайд.');
+      return;
+    }
+    setSlides((prev) => prev.filter((_, i) => i !== idxToDel));
+    setActiveIndex((prev) => Math.max(0, prev >= idxToDel ? prev - 1 : prev));
+    onNotify('Слайд удалён.');
+  };
+
+  const moveSlide = (fromIdx: number, direction: -1 | 1) => {
+    const toIdx = fromIdx + direction;
+    if (toIdx < 0 || toIdx >= slides.length) return;
+    setSlides((prev) => {
+      const next = [...prev];
+      const [item] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, item);
+      return next;
+    });
+    setActiveIndex(toIdx);
+  };
+
+  const handleImportPptx = async (file: File) => {
+    try {
+      const buf = await file.arrayBuffer();
+      const parsed = await parsePptxBuffer(buf);
+      if (parsed.length === 0) {
+        onNotify('В выбранном файле .pptx не найдено слайдов.');
+        return;
+      }
+      setDocTitle(file.name.replace(/\.pptx$/i, ''));
+      setSlides(parsed.map((s) => ({ ...s, layout: s.layout || 'bullets', transition: 'fade' })));
+      setActiveIndex(0);
+      onNotify(`Импортирована презентация «${file.name}» (${parsed.length} сл.).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Ошибка импорта .pptx.');
+    }
+  };
+
+  const handleExportPptx = async () => {
+    try {
+      const blob = await buildPptxBlob(slides);
+      const fname = `${docTitle.trim() || 'Презентация'}.pptx`;
+      if (isNativeTauriRuntime()) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const savedPath = await saveNativeDocument(fname, bytes);
+        onNotify(`Сохранено через Rust-ядро: ${savedPath}`);
+      } else {
+        downloadBlob(blob, fname);
+        onNotify(`Презентация «${fname}» экспортирована в OpenXML .pptx.`);
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Ошибка экспорта .pptx.');
+    }
+  };
+
+  const handleExportHandout = () => {
+    const html = buildSlidesHtmlHandout(docTitle, slides);
+    downloadBlob(
+      new Blob([html], { type: 'text/html;charset=utf-8' }),
+      `${docTitle.trim() || 'Презентация'}_раздатка.html`
+    );
+    onNotify('Раздаточный материал (.html для печати) сохранён.');
+  };
+
+  const handleExportStandaloneSlideshow = () => {
+    const html = buildStandaloneSlideshowHtml(docTitle, slides, theme.accentHex);
+    downloadBlob(
+      new Blob([html], { type: 'text/html;charset=utf-8' }),
+      `${docTitle.trim() || 'Презентация'}_slideshow.html`
+    );
+    onNotify('Интерактивная презентация (.html) сохранена — открывается в любом браузере офлайн.');
+  };
+
+  const handleExportSpeakerScript = () => {
+    const script = slides
+      .map(
+        (sl, i) =>
+          `=== СЛАЙД ${i + 1}: ${sl.title} ===\nПодзаголовок: ${sl.subtitle || '—'}\nЗаметки докладчика:\n${
+            sl.notes?.trim() || '(нет заметок)'
+          }\n`
+      )
+      .join('\n');
+    downloadBlob(
+      new Blob([script], { type: 'text/plain;charset=utf-8' }),
+      `${docTitle.trim() || 'Презентация'}_сценарий.txt`
+    );
+    onNotify('Сценарий выступления (.txt) экспортирован.');
+  };
+
+  const insertBlueprintSlide = (bp: (typeof SLIDE_BLUEPRINTS)[number]) => {
+    const newSlide: SlideDocumentItem = {
+      ...bp.slide,
+      id: `sl-bp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    };
+    const nextIdx = safeIndex + 1;
+    setSlides((prev) => [...prev.slice(0, nextIdx), newSlide, ...prev.slice(nextIdx)]);
+    setActiveIndex(nextIdx);
+    onNotify(`Вставлен шаблон слайда «${bp.label}».`);
+  };
+
+  const handleInsertImage = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        updateActiveSlide({ imageDataUrl: reader.result });
+        onNotify(`Изображение «${file.name}» добавлено на слайд.`);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const applyTransitionToAll = (transition: SlideTransition) => {
+    setSlides((prev) => prev.map((s) => ({ ...s, transition })));
+    onNotify(`Переход применён ко всем слайдам (${slides.length}).`);
+  };
+
+  const renderSlideBodyVisual = (slide: SlideDocumentItem, compact = false) => {
+    const lines = (slide.body || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const layout: SlideLayout = slide.layout || 'bullets';
+
+    if (layout === 'metrics') {
+      const cards = lines.map((line) => {
+        const [val, ...rest] = line.split('|');
+        return {
+          val: (val || '').trim(),
+          label: rest.join('|').trim() || 'Показатель',
+        };
+      });
+      return (
+        <div className={`grid ${compact ? 'grid-cols-2 gap-1.5' : 'grid-cols-1 sm:grid-cols-2 gap-3'} mt-3`}>
+          {cards.slice(0, 6).map((card, idx) => (
+            <div
+              key={idx}
+              className={`rounded-md border ${theme.cardBgClass} ${compact ? 'p-1.5' : 'p-4'}`}
+            >
+              <div
+                className={`font-bold tabular-nums ${compact ? 'text-[10px]' : 'text-2xl sm:text-3xl'}`}
+                style={{ color: theme.accentHex }}
+              >
+                {card.val}
+              </div>
+              <div className={`${theme.bodyClass} ${compact ? 'text-[8px] truncate' : 'text-xs sm:text-sm mt-1'}`}>
+                {card.label}
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    if (layout === 'timeline') {
+      const steps = lines.slice(0, 5).map((line, i) => {
+        const [stage, desc] = line.includes('|')
+          ? line.split('|').map((s) => s.trim())
+          : [`Этап ${i + 1}`, line.replace(/^[•\-*]\s*/, '')];
+        return { stage, desc: desc || '' };
+      });
+      return (
+        <div className={`grid grid-cols-1 sm:grid-cols-4 ${compact ? 'gap-1 mt-1.5' : 'gap-3 mt-6'}`}>
+          {steps.map((st, idx) => (
+            <div key={idx} className={`relative rounded-md border ${theme.cardBgClass} ${compact ? 'p-1' : 'p-3.5'}`}>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-flex shrink-0 items-center justify-center rounded-full font-bold text-white tabular-nums ${
+                    compact ? 'h-3.5 w-3.5 text-[7px]' : 'h-6 w-6 text-xs'
+                  }`}
+                  style={{ backgroundColor: theme.accentHex }}
+                >
+                  {idx + 1}
+                </span>
+                <span className={`font-bold truncate ${theme.titleClass} ${compact ? 'text-[8px]' : 'text-sm'}`}>
+                  {st.stage}
+                </span>
+              </div>
+              <p className={`${theme.bodyClass} ${compact ? 'text-[7px] truncate mt-0.5' : 'text-xs leading-relaxed mt-2'}`}>
+                {st.desc}
+              </p>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    if (layout === 'chart') {
+      const bars = lines.slice(0, 6).map((line, i) => {
+        const [label, rawNum] = line.includes('|')
+          ? line.split('|').map((s) => s.trim())
+          : [`Показатель ${i + 1}`, line.replace(/[^\d.,-]/g, '')];
+        const num = Number((rawNum || '0').replace(/\s+/g, '').replace(',', '.'));
+        return { label: label || `Пункт ${i + 1}`, value: Number.isFinite(num) ? num : 0 };
+      });
+      const maxVal = Math.max(1, ...bars.map((b) => Math.abs(b.value)));
+      return (
+        <div className={`${compact ? 'mt-1.5 space-y-1' : 'mt-5 space-y-3'}`}>
+          {bars.map((b, idx) => {
+            const pct = Math.max(6, Math.round((Math.abs(b.value) / maxVal) * 100));
+            return (
+              <div key={idx} className="space-y-1">
+                <div className={`flex items-center justify-between ${compact ? 'text-[7px]' : 'text-xs font-medium'}`}>
+                  <span className={theme.titleClass}>{b.label}</span>
+                  <span className="font-mono font-bold tabular-nums" style={{ color: theme.accentHex }}>
+                    {b.value.toLocaleString('ru-RU')}
+                  </span>
+                </div>
+                <div className={`w-full rounded-sm bg-black/10 overflow-hidden ${compact ? 'h-1.5' : 'h-4'}`}>
+                  <div
+                    className="h-full rounded-sm transition-all"
+                    style={{ width: `${pct}%`, backgroundColor: theme.accentHex }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    if (layout === 'two-col') {
+      const mid = Math.ceil(lines.length / 2);
+      const leftCol = lines.slice(0, mid);
+      const rightCol = lines.slice(mid);
+      return (
+        <div className={`grid grid-cols-1 sm:grid-cols-2 ${compact ? 'gap-1.5 mt-1.5' : 'gap-4 mt-4'}`}>
+          <div className={`rounded-md border ${theme.cardBgClass} ${compact ? 'p-1.5 space-y-0.5' : 'p-4 space-y-2'}`}>
+            {leftCol.map((line, i) => (
+              <p key={i} className={`${theme.bodyClass} ${compact ? 'text-[8px] truncate' : 'text-sm leading-relaxed'}`}>
+                {line}
+              </p>
+            ))}
+          </div>
+          <div className={`rounded-md border ${theme.cardBgClass} ${compact ? 'p-1.5 space-y-0.5' : 'p-4 space-y-2'}`}>
+            {rightCol.map((line, i) => (
+              <p key={i} className={`${theme.bodyClass} ${compact ? 'text-[8px] truncate' : 'text-sm leading-relaxed'}`}>
+                {line}
+              </p>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className={`${slide.imageDataUrl && !compact ? 'grid grid-cols-1 md:grid-cols-5 gap-5 items-start mt-4' : compact ? 'mt-1.5 space-y-0.5' : 'mt-4 space-y-2'}`}>
+        <div className={slide.imageDataUrl && !compact ? 'md:col-span-3 space-y-2' : 'space-y-1.5'}>
+          {lines.map((line, i) => (
+            <p
+              key={i}
+              className={`${theme.bodyClass} ${
+                compact ? 'text-[8px] truncate' : 'text-sm sm:text-base leading-relaxed'
+              }`}
+            >
+              {line}
+            </p>
+          ))}
+        </div>
+        {slide.imageDataUrl && !compact && (
+          <div className="md:col-span-2 relative group">
+            <img
+              src={slide.imageDataUrl}
+              alt="Иллюстрация слайда"
+              className="w-full max-h-56 object-contain rounded border border-black/10 bg-black/5"
+            />
+            {!presenting && (
+              <button
+                type="button"
+                onClick={() => updateActiveSlide({ imageDataUrl: undefined })}
+                aria-label="Удалить изображение"
+                className="absolute top-1.5 right-1.5 rounded bg-black/70 p-1 text-white opacity-90 hover:bg-black"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const transitionAnimClass =
+    activeSlide?.transition === 'fade'
+      ? 'animate-[fadeIn_280ms_ease-out]'
+      : activeSlide?.transition === 'zoom'
+        ? 'animate-[zoomIn_260ms_ease-out]'
+        : activeSlide?.transition === 'slide'
+          ? 'animate-[slideIn_260ms_ease-out]'
+          : '';
+
+  return (
+    <div className="flex flex-1 flex-col bg-[#F3F4F6] text-[#1E2430] min-w-0">
+      {/* Hidden file inputs */}
+      <input
+        ref={importPptxInputRef}
+        type="file"
+        accept=".pptx"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleImportPptx(f);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={insertImageInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) handleInsertImage(f);
+          e.target.value = '';
+        }}
+      />
+
+      {/* PowerPoint Ribbon Tabs */}
+      <div className="no-print border-b border-[#D8DDE6] bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-1.5 border-b border-[#E5E7EB]">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {(['Файл', 'Главная', 'Вставка', 'Дизайн и Переходы', 'Показ слайдов'] as SlidesRibbonTab[]).map(
+              (tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setRibbonTab(tab)}
+                  className={`px-3 py-1.5 text-xs font-medium whitespace-nowrap border-b-2 transition-colors ${
+                    ribbonTab === tab
+                      ? 'border-[#C43E1C] text-[#C43E1C] font-semibold'
+                      : 'border-transparent text-[#475569] hover:text-[#1E2430]'
+                  }`}
+                >
+                  {tab}
+                </button>
+              )
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 pb-1">
+            <input
+              type="text"
+              value={docTitle}
+              onChange={(e) => setDocTitle(e.target.value)}
+              aria-label="Название презентации"
+              className="w-44 sm:w-56 rounded border border-[#D8DDE6] bg-[#F8FAFC] px-2 py-1 text-xs font-medium text-[#1E2430] focus:border-[#C43E1C] focus:bg-white focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setPresenting(true)}
+              className="inline-flex items-center gap-1.5 rounded bg-[#C43E1C] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#A33315] whitespace-nowrap"
+            >
+              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Показ</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Ribbon Command Strip */}
+        <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 bg-[#FAFBFD] text-xs">
+          {ribbonTab === 'Файл' && (
+            <>
+              <button
+                type="button"
+                onClick={() => importPptxInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded border border-[#D8DDE6] bg-white px-2.5 py-1.5 font-medium hover:bg-[#F1F5F9]"
+              >
+                <Upload className="h-3.5 w-3.5 text-[#C43E1C]" />
+                <span>Открыть .pptx</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExportPptx()}
+                className="inline-flex items-center gap-1.5 rounded bg-[#C43E1C] px-2.5 py-1.5 font-semibold text-white hover:bg-[#A33315]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Сохранить .pptx</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportHandout}
+                className="inline-flex items-center gap-1.5 rounded border border-[#D8DDE6] bg-white px-2.5 py-1.5 font-medium hover:bg-[#F1F5F9]"
+              >
+                <FileCode2 className="h-3.5 w-3.5 text-[#475569]" />
+                <span>Раздатка HTML</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportStandaloneSlideshow}
+                className="inline-flex items-center gap-1.5 rounded border border-[#D8DDE6] bg-white px-2.5 py-1.5 font-medium text-[#C43E1C] hover:bg-[#FFF7ED]"
+              >
+                <Presentation className="h-3.5 w-3.5" />
+                <span>Автономный показ (.html)</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportSpeakerScript}
+                className="inline-flex items-center gap-1.5 rounded border border-[#D8DDE6] bg-white px-2.5 py-1.5 font-medium hover:bg-[#F1F5F9]"
+              >
+                <FileText className="h-3.5 w-3.5 text-[#475569]" />
+                <span>Сценарий (.txt)</span>
+              </button>
+            </>
+          )}
+
+          {ribbonTab === 'Главная' && (
+            <>
+              <button
+                type="button"
+                onClick={() => addSlide('bullets')}
+                className="inline-flex items-center gap-1 rounded bg-[#C43E1C] px-2.5 py-1.5 font-semibold text-white hover:bg-[#A33315]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Новый слайд</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => duplicateSlide()}
+                className="inline-flex items-center gap-1 rounded border border-[#D8DDE6] bg-white px-2 py-1.5 hover:bg-[#F1F5F9]"
+                title="Дублировать слайд"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>Дубль</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => deleteSlide()}
+                className="inline-flex items-center gap-1 rounded border border-[#D8DDE6] bg-white px-2 py-1.5 text-[#B91C1C] hover:bg-[#FEF2F2]"
+                title="Удалить текущий слайд"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Удалить</span>
+              </button>
+
+              <span className="mx-1 h-5 w-px bg-[#D8DDE6]" />
+
+              <span className="text-[11px] font-medium text-[#64748B]">Макет:</span>
+              {(
+                [
+                  { id: 'title', label: 'Титульный', icon: LayoutTemplate },
+                  { id: 'bullets', label: 'Тезисы', icon: List },
+                  { id: 'two-col', label: '2 колонки', icon: Columns2 },
+                  { id: 'metrics', label: 'KPI', icon: Grid2x2 },
+                  { id: 'timeline', label: 'Таймлайн', icon: GitCommitHorizontal },
+                  { id: 'chart', label: 'Диаграмма', icon: BarChart3 },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => updateActiveSlide({ layout: id })}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-1.5 font-medium ${
+                    (activeSlide?.layout || 'bullets') === id
+                      ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C]'
+                      : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{label}</span>
+                </button>
+              ))}
+
+              <span className="mx-1 h-5 w-px bg-[#D8DDE6]" />
+
+              <button
+                type="button"
+                onClick={() => setSorterOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded border px-2.5 py-1.5 font-medium ${
+                  sorterOpen
+                    ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C]'
+                    : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>Сортировщик слайдов</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setNotesOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded border px-2 py-1.5 font-medium ${
+                  notesOpen
+                    ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C]'
+                    : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                }`}
+              >
+                <MessageSquareText className="h-3.5 w-3.5" />
+                <span>Заметки</span>
+              </button>
+            </>
+          )}
+
+          {ribbonTab === 'Вставка' && (
+            <>
+              <button
+                type="button"
+                onClick={() => insertImageInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded border border-[#D8DDE6] bg-white px-2.5 py-1.5 font-medium hover:bg-[#F1F5F9]"
+              >
+                <ImagePlus className="h-3.5 w-3.5 text-[#C43E1C]" />
+                <span>Изображение с диска</span>
+              </button>
+              <span className="mx-1 h-5 w-px bg-[#D8DDE6]" />
+              <span className="text-[11px] font-semibold text-[#475569]">Шаблоны слайдов:</span>
+              {SLIDE_BLUEPRINTS.map((bp) => (
+                <button
+                  key={bp.id}
+                  type="button"
+                  onClick={() => insertBlueprintSlide(bp)}
+                  className="inline-flex items-center gap-1 rounded border border-[#D8DDE6] bg-white px-2 py-1 text-[11px] font-medium hover:border-[#C43E1C] hover:bg-[#FFF7ED]"
+                >
+                  <Plus className="h-3 w-3 text-[#C43E1C]" />
+                  <span>{bp.label}</span>
+                </button>
+              ))}
+              {activeSlide?.imageDataUrl && (
+                <button
+                  type="button"
+                  onClick={() => updateActiveSlide({ imageDataUrl: undefined })}
+                  className="inline-flex items-center gap-1 rounded border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1.5 text-[#B91C1C]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Убрать фото</span>
+                </button>
+              )}
+              {onAskAiForDeck && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAskAiForDeck(
+                      `Создай полноценную презентацию из 4 слайдов по теме «${docTitle}». Верни СТРОГО JSON-массив объектов [{"title":"...","subtitle":"...","body":"...","layout":"title|bullets|metrics|timeline|chart|two-col","notes":"..."}]. Для layout "metrics" и "timeline" используй формат строк "Значение | Описание", для "chart" — "Категория | Число".`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded bg-[#C43E1C] px-2.5 py-1.5 font-semibold text-white hover:bg-[#A63315]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Сгенерировать 4 слайда ИИ</span>
+                </button>
+              )}
+            </>
+          )}
+
+          {ribbonTab === 'Дизайн и Переходы' && (
+            <>
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#475569]">
+                <Palette className="h-3.5 w-3.5 text-[#C43E1C]" /> Тема:
+              </span>
+              {SLIDE_THEMES.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setThemeId(t.id);
+                    setCustomAccent('');
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] font-medium ${
+                    themeId === t.id
+                      ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C]'
+                      : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  <span
+                    className="h-3 w-3 rounded-sm border border-black/20"
+                    style={{ backgroundColor: t.swatchBg }}
+                  />
+                  <span>{t.name}</span>
+                </button>
+              ))}
+
+              <span className="mx-1 h-5 w-px bg-[#D8DDE6]" />
+
+              <span className="text-[11px] font-semibold text-[#475569]">Акцент:</span>
+              {ACCENT_PRESETS.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  onClick={() => setCustomAccent(hex)}
+                  aria-label={`Цвет акцента ${hex}`}
+                  className={`h-4 w-4 rounded-full border ${
+                    theme.accentHex === hex ? 'ring-2 ring-offset-1 ring-[#1E2430]' : 'border-black/20'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+
+              <span className="mx-1 h-5 w-px bg-[#D8DDE6]" />
+
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#475569]">
+                <Ratio className="h-3.5 w-3.5" /> Формат:
+              </span>
+              {(['16:9', '4:3'] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setAspectRatio(r)}
+                  className={`rounded border px-2 py-1 text-[11px] font-mono font-medium ${
+                    aspectRatio === r
+                      ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C]'
+                      : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  {r}
+                </button>
+              ))}
+
+              <span className="mx-1 h-5 w-px bg-[#D8DDE6]" />
+
+              <span className="text-[11px] font-semibold text-[#475569]">Шрифт:</span>
+              {(
+                [
+                  { id: 'sans', label: 'Интер' },
+                  { id: 'serif', label: 'Классика' },
+                  { id: 'mono', label: 'Техно' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setDeckFont(f.id)}
+                  className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                    deckFont === f.id
+                      ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C]'
+                      : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+
+              <span className="mx-1 h-5 w-px bg-[#D8DDE6]" />
+
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#475569]">
+                <Sparkles className="h-3.5 w-3.5 text-[#C43E1C]" /> Переход:
+              </span>
+              {(
+                [
+                  { id: 'none', label: 'Нет' },
+                  { id: 'fade', label: 'Плавный' },
+                  { id: 'slide', label: 'Сдвиг' },
+                  { id: 'zoom', label: 'Масштаб' },
+                ] as const
+              ).map((tr) => (
+                <button
+                  key={tr.id}
+                  type="button"
+                  onClick={() => updateActiveSlide({ transition: tr.id })}
+                  className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                    (activeSlide?.transition || 'fade') === tr.id
+                      ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C]'
+                      : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  {tr.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => applyTransitionToAll(activeSlide?.transition || 'fade')}
+                className="rounded border border-[#D8DDE6] bg-white px-2 py-1 text-[11px] font-medium text-[#185ABD] hover:bg-[#EFF6FF]"
+              >
+                Ко всем
+              </button>
+            </>
+          )}
+
+          {ribbonTab === 'Показ слайдов' && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveIndex(0);
+                  setPresenting(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded bg-[#C43E1C] px-3 py-1.5 font-semibold text-white hover:bg-[#A33315]"
+              >
+                <Presentation className="h-3.5 w-3.5" />
+                <span>С первого слайда</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresenting(true)}
+                className="inline-flex items-center gap-1.5 rounded border border-[#D8DDE6] bg-white px-2.5 py-1.5 font-medium hover:bg-[#F1F5F9]"
+              >
+                <Play className="h-3.5 w-3.5 text-[#C43E1C]" />
+                <span>С текущего слайда ({safeIndex + 1})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoPlay(true);
+                  setPresenting(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded border border-[#D8DDE6] bg-white px-2.5 py-1.5 font-medium hover:bg-[#F1F5F9]"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[#107C41]" />
+                <span>Автопоказ (5 сек)</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Main Content Area: Slide Sorter Grid OR Editor Canvas */}
+      {sorterOpen ? (
+        <div className="flex-1 overflow-auto p-4 sm:p-6 pb-20 md:pb-6">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-sm font-bold text-[#1E2430]">
+              Сортировщик слайдов ({slides.length}) — нажмите на слайд для редактирования
+            </h2>
+            <button
+              type="button"
+              onClick={() => setSorterOpen(false)}
+              className="rounded border border-[#D8DDE6] bg-white px-3 py-1.5 text-xs font-semibold hover:bg-[#F1F5F9]"
+            >
+              Вернуться к редактору
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {slides.map((sl, idx) => (
+              <div
+                key={sl.id}
+                className={`rounded-lg border-2 p-2 bg-white transition-all ${
+                  idx === safeIndex ? 'border-[#C43E1C] shadow-md' : 'border-[#D8DDE6]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveIndex(idx);
+                    setSorterOpen(false);
+                  }}
+                  className={`block w-full aspect-video rounded border ${theme.bgClass} ${theme.borderClass} p-3 text-left overflow-hidden`}
+                >
+                  <div className={`text-[11px] font-bold truncate ${theme.titleClass}`}>
+                    {sl.title}
+                  </div>
+                  <div className={`text-[9px] truncate ${theme.subtitleClass}`}>
+                    {sl.subtitle}
+                  </div>
+                  {renderSlideBodyVisual(sl, true)}
+                </button>
+                <div className="mt-2 flex items-center justify-between text-[11px] text-[#64748B]">
+                  <span className="font-semibold">Слайд {idx + 1}</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => moveSlide(idx, -1)}
+                      disabled={idx === 0}
+                      className="rounded p-1 hover:bg-[#F1F5F9] disabled:opacity-30"
+                      aria-label="Переместить выше"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveSlide(idx, 1)}
+                      disabled={idx === slides.length - 1}
+                      className="rounded p-1 hover:bg-[#F1F5F9] disabled:opacity-30"
+                      aria-label="Переместить ниже"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => duplicateSlide(idx)}
+                      className="rounded p-1 hover:bg-[#F1F5F9]"
+                      aria-label="Дублировать слайд"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteSlide(idx)}
+                      className="rounded p-1 text-[#B91C1C] hover:bg-[#FEF2F2]"
+                      aria-label="Удалить слайд"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-1 flex-col md:flex-row min-h-0 overflow-hidden pb-16 md:pb-0">
+          {/* Left Filmstrip Thumbnails */}
+          <aside className="no-print w-full md:w-56 shrink-0 border-b md:border-b-0 md:border-r border-[#D8DDE6] bg-[#EAECEF] p-2.5 overflow-x-auto md:overflow-y-auto">
+            <div className="flex md:flex-col gap-2.5">
+              {slides.map((sl, idx) => (
+                <div
+                  key={sl.id}
+                  onClick={() => setActiveIndex(idx)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setActiveIndex(idx);
+                    }
+                  }}
+                  className={`group shrink-0 w-40 md:w-full rounded border-2 p-1.5 bg-white cursor-pointer transition-colors ${
+                    idx === safeIndex
+                      ? 'border-[#C43E1C] shadow-sm'
+                      : 'border-transparent hover:border-[#CBD5E1]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1 px-0.5 text-[10px] text-[#64748B]">
+                    <span className="font-semibold">{idx + 1}</span>
+                    <div className="flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveSlide(idx, -1);
+                        }}
+                        disabled={idx === 0}
+                        aria-label="Вверх"
+                        className="rounded p-0.5 hover:bg-[#F1F5F9] disabled:opacity-25"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveSlide(idx, 1);
+                        }}
+                        disabled={idx === slides.length - 1}
+                        aria-label="Вниз"
+                        className="rounded p-0.5 hover:bg-[#F1F5F9] disabled:opacity-25"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div
+                    className={`aspect-video rounded border ${theme.bgClass} ${theme.borderClass} p-2 overflow-hidden`}
+                  >
+                    <div className={`text-[9px] font-bold truncate ${theme.titleClass}`}>
+                      {sl.title}
+                    </div>
+                    <div className={`text-[7px] truncate ${theme.subtitleClass}`}>
+                      {sl.subtitle}
+                    </div>
+                    {renderSlideBodyVisual(sl, true)}
+                  </div>
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={() => addSlide('bullets')}
+                className="shrink-0 w-32 md:w-full rounded border border-dashed border-[#94A3B8] bg-white/70 py-3 text-xs font-medium text-[#475569] hover:border-[#C43E1C] hover:text-[#C43E1C] flex items-center justify-center gap-1"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Слайд</span>
+              </button>
+            </div>
+          </aside>
+
+          {/* Center Slide Canvas + Direct Content Editor */}
+          <div className="flex-1 flex flex-col min-w-0 overflow-y-auto p-3 sm:p-5 gap-4">
+            {/* Live Visual Stage (16:9 or 4:3) */}
+            <div className={`mx-auto w-full ${aspectRatio === '4:3' ? 'max-w-3xl' : 'max-w-4xl'}`}>
+              <div
+                key={transitionKey}
+                className={`relative ${aspectRatio === '4:3' ? 'aspect-[4/3]' : 'aspect-video'} w-full rounded-lg border ${theme.bgClass} ${theme.borderClass} ${
+                  deckFont === 'serif' ? 'font-serif' : deckFont === 'mono' ? 'font-mono' : 'font-sans'
+                } shadow-md p-5 sm:p-8 flex flex-col justify-between overflow-auto ${transitionAnimClass}`}
+              >
+                <div
+                  className="absolute top-0 left-0 right-0 h-1.5 rounded-t-lg"
+                  style={{ backgroundColor: theme.accentHex }}
+                />
+
+                {activeSlide && (
+                  <div
+                    className={`flex-1 flex flex-col ${
+                      activeSlide.layout === 'title' ? 'justify-center' : 'justify-start'
+                    }`}
+                  >
+                    <h2
+                      className={`font-bold tracking-tight ${theme.titleClass} ${
+                        activeSlide.layout === 'title'
+                          ? 'text-2xl sm:text-4xl'
+                          : 'text-xl sm:text-3xl'
+                      }`}
+                    >
+                      {activeSlide.title || 'Без заголовка'}
+                    </h2>
+                    {activeSlide.subtitle && (
+                      <p
+                        className={`mt-1.5 font-medium ${theme.subtitleClass} ${
+                          activeSlide.layout === 'title'
+                            ? 'text-base sm:text-xl'
+                            : 'text-xs sm:text-base'
+                        }`}
+                      >
+                        {activeSlide.subtitle}
+                      </p>
+                    )}
+                    {renderSlideBodyVisual(activeSlide, false)}
+                  </div>
+                )}
+
+                <div className="mt-4 flex items-center justify-between text-[11px] opacity-65">
+                  <span className={theme.bodyClass}>{docTitle}</span>
+                  <span className={`font-semibold tabular-nums ${theme.bodyClass}`}>
+                    {safeIndex + 1} / {slides.length}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Structured Slide Property Editor */}
+            {activeSlide && (
+              <div className="mx-auto w-full max-w-4xl rounded-lg border border-[#D8DDE6] bg-white p-4 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                      Заголовок слайда
+                    </label>
+                    <input
+                      type="text"
+                      value={activeSlide.title}
+                      onChange={(e) => updateActiveSlide({ title: e.target.value })}
+                      className="w-full rounded border border-[#D8DDE6] px-2.5 py-1.5 text-sm font-semibold text-[#1E2430] focus:border-[#C43E1C] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                      Подзаголовок
+                    </label>
+                    <input
+                      type="text"
+                      value={activeSlide.subtitle}
+                      onChange={(e) => updateActiveSlide({ subtitle: e.target.value })}
+                      className="w-full rounded border border-[#D8DDE6] px-2.5 py-1.5 text-sm text-[#1E2430] focus:border-[#C43E1C] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                    {activeSlide.layout === 'metrics'
+                      ? 'Карточки KPI (по одной на строку в формате «Значение | Подпись»)'
+                      : activeSlide.layout === 'two-col'
+                        ? 'Тезисы для двух колонок (каждая строка — отдельный тезис)'
+                        : 'Содержимое слайда (тезисы, каждый с новой строки)'}
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={activeSlide.body}
+                    onChange={(e) => updateActiveSlide({ body: e.target.value })}
+                    className="w-full rounded border border-[#D8DDE6] px-2.5 py-2 text-xs sm:text-sm font-mono leading-relaxed text-[#1E2430] focus:border-[#C43E1C] focus:outline-none"
+                  />
+                </div>
+
+                {notesOpen && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                      Заметки докладчика (видны в режиме показа по кнопке N)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={activeSlide.notes || ''}
+                      onChange={(e) => updateActiveSlide({ notes: e.target.value })}
+                      placeholder="Ключевые тезисы, тайминг и подсказки для выступления..."
+                      className="w-full rounded border border-[#E2E8F0] bg-[#FAFBFD] px-2.5 py-1.5 text-xs text-[#334155] focus:border-[#C43E1C] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Status Bar */}
+      <footer className="no-print hidden md:flex items-center justify-between border-t border-[#D8DDE6] bg-white px-4 py-1 text-[11px] text-[#475569]">
+        <div className="flex items-center gap-4">
+          <span className="font-semibold text-[#C43E1C]">OmniSlides</span>
+          <span className="tabular-nums">
+            Слайд {safeIndex + 1} из {slides.length}
+          </span>
+          <span>Тема: {theme.name}</span>
+          <span>Макет: {activeSlide?.layout || 'bullets'}</span>
+        </div>
+        <div className="flex items-center gap-3">
+          <span>Формат: OpenXML 16:9 (.pptx)</span>
+          <button
+            type="button"
+            onClick={() => setPresenting(true)}
+            className="font-semibold text-[#C43E1C] hover:underline"
+          >
+            Запустить показ
+          </button>
+        </div>
+      </footer>
+
+      {/* Fullscreen Presenter Overlay */}
+      {presenting && activeSlide && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Режим показа слайдов"
+          className="fixed inset-0 z-50 flex flex-col bg-[#0B0F17] text-white"
+        >
+          {/* Top Presenter Bar with Laser Pointer & Annotation Pen */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-black/60 border-b border-white/10 text-xs">
+            <div className="flex items-center gap-3">
+              <span className="font-bold text-white">{docTitle}</span>
+              <span className="tabular-nums text-white/75">
+                Слайд {safeIndex + 1} / {slides.length}
+              </span>
+              <span className="tabular-nums text-[#38BDF8] font-mono">
+                {formatTimer(elapsedSec)}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPresenterTool((t) => (t === 'laser' ? 'none' : 'laser'))}
+                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium ${
+                  presenterTool === 'laser' ? 'bg-[#EF4444] text-white' : 'bg-white/10 hover:bg-white/20'
+                }`}
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+                <span>Лазер</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresenterTool((t) => (t === 'pen' ? 'none' : 'pen'))}
+                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium ${
+                  presenterTool === 'pen' ? 'bg-[#F59E0B] text-white' : 'bg-white/10 hover:bg-white/20'
+                }`}
+              >
+                <PenTool className="h-3.5 w-3.5" />
+                <span>Маркер</span>
+              </button>
+              {penStrokes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPenStrokes([])}
+                  className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-1 text-xs hover:bg-white/20"
+                  title="Стереть рисунки маркера"
+                >
+                  <Eraser className="h-3.5 w-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setAutoPlay((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium ${
+                  autoPlay ? 'bg-[#10B981] text-white' : 'bg-white/10 hover:bg-white/20'
+                }`}
+              >
+                {autoPlay ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                <span>{autoPlay ? 'Пауза' : 'Авто (5с)'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresenterNotesVisible((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium ${
+                  presenterNotesVisible ? 'bg-[#C43E1C] text-white' : 'bg-white/10 hover:bg-white/20'
+                }`}
+              >
+                <MessageSquareText className="h-3.5 w-3.5" />
+                <span>Заметки (N)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresenting(false)}
+                className="inline-flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 text-xs font-semibold hover:bg-white/25"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Выход (Esc)</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Progress Bar */}
+          <div className="h-1 w-full bg-white/10">
+            <div
+              className="h-full transition-all duration-300"
+              style={{
+                width: `${((safeIndex + 1) / Math.max(1, slides.length)) * 100}%`,
+                backgroundColor: theme.accentHex,
+              }}
+            />
+          </div>
+
+          {/* Interactive Stage with Laser & Pen SVG Overlay */}
+          <div className="flex-1 flex items-center justify-center p-4 sm:p-8 overflow-auto">
+            <div
+              ref={presenterStageRef}
+              key={`pres-${transitionKey}`}
+              onMouseMove={(e) => {
+                const rect = presenterStageRef.current?.getBoundingClientRect();
+                if (!rect) return;
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                if (presenterTool === 'laser') {
+                  setLaserPos({ x, y });
+                } else if (presenterTool === 'pen' && isDrawing) {
+                  setPenStrokes((prev) => {
+                    if (prev.length === 0) return [`M ${x.toFixed(1)} ${y.toFixed(1)}`];
+                    const next = [...prev];
+                    next[next.length - 1] += ` L ${x.toFixed(1)} ${y.toFixed(1)}`;
+                    return next;
+                  });
+                }
+              }}
+              onMouseDown={(e) => {
+                if (presenterTool !== 'pen') return;
+                const rect = presenterStageRef.current?.getBoundingClientRect();
+                if (!rect) return;
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                setIsDrawing(true);
+                setPenStrokes((prev) => [...prev, `M ${x.toFixed(1)} ${y.toFixed(1)}`]);
+              }}
+              onMouseUp={() => setIsDrawing(false)}
+              onMouseLeave={() => {
+                setIsDrawing(false);
+                setLaserPos(null);
+              }}
+              className={`relative w-full ${aspectRatio === '4:3' ? 'max-w-4xl aspect-[4/3]' : 'max-w-5xl aspect-video'} rounded-xl border ${theme.bgClass} ${theme.borderClass} shadow-2xl p-6 sm:p-12 flex flex-col justify-between overflow-hidden select-none ${
+                presenterTool === 'laser' ? 'cursor-none' : presenterTool === 'pen' ? 'cursor-crosshair' : ''
+              } ${transitionAnimClass}`}
+            >
+              <div
+                className={`flex-1 flex flex-col ${
+                  activeSlide.layout === 'title' ? 'justify-center' : 'justify-start'
+                }`}
+              >
+                <h1
+                  className={`font-bold tracking-tight ${theme.titleClass} ${
+                    activeSlide.layout === 'title' ? 'text-3xl sm:text-5xl' : 'text-2xl sm:text-4xl'
+                  }`}
+                >
+                  {activeSlide.title}
+                </h1>
+                {activeSlide.subtitle && (
+                  <p className={`mt-2 text-base sm:text-2xl font-medium ${theme.subtitleClass}`}>
+                    {activeSlide.subtitle}
+                  </p>
+                )}
+                {renderSlideBodyVisual(activeSlide, false)}
+              </div>
+
+              {/* Live Annotation Pen SVG Layer */}
+              {penStrokes.length > 0 && (
+                <svg className="pointer-events-none absolute inset-0 h-full w-full z-20">
+                  {penStrokes.map((d, idx) => (
+                    <path
+                      key={idx}
+                      d={d}
+                      fill="none"
+                      stroke="#EF4444"
+                      strokeWidth="3.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  ))}
+                </svg>
+              )}
+
+              {/* Live Glowing Red Laser Pointer */}
+              {presenterTool === 'laser' && laserPos && (
+                <div
+                  aria-hidden="true"
+                  style={{ left: laserPos.x - 8, top: laserPos.y - 8 }}
+                  className="pointer-events-none absolute z-30 h-4 w-4 rounded-full bg-[#EF4444] shadow-[0_0_16px_4px_rgba(239,68,68,0.85)]"
+                />
+              )}
+            </div>
+          </div>
+
+          {/* Presenter Notes Drawer */}
+          {presenterNotesVisible && (
+            <div className="mx-auto mb-2 w-full max-w-4xl rounded-lg border border-white/15 bg-black/80 px-4 py-3 text-xs text-white/90">
+              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-white/50">
+                Заметки докладчика
+              </div>
+              <p className="leading-relaxed">
+                {activeSlide.notes?.trim() || 'Для этого слайда заметки не добавлены.'}
+              </p>
+            </div>
+          )}
+
+          {/* Bottom Controls */}
+          <div className="flex items-center justify-center gap-4 pb-4 pt-1">
+            <button
+              type="button"
+              onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
+              disabled={safeIndex === 0}
+              className="inline-flex items-center gap-1.5 rounded bg-white/10 px-4 py-2 text-xs font-semibold hover:bg-white/20 disabled:opacity-30"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Назад</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveIndex((i) => Math.min(slides.length - 1, i + 1))}
+              disabled={safeIndex >= slides.length - 1}
+              className="inline-flex items-center gap-1.5 rounded bg-[#C43E1C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#A33315] disabled:opacity-30"
+            >
+              <span>Далее</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

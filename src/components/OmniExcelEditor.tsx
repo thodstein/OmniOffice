@@ -1,0 +1,2369 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  ArrowDownAZ,
+  ArrowDownToLine,
+  ArrowUpZA,
+  BarChart3,
+  Bold,
+  BookOpen,
+  Code2,
+  CopyCheck,
+  Crosshair,
+  Download,
+  Eraser,
+  FileJson,
+  FileText,
+  Filter,
+  Flame,
+  Italic,
+  Lock,
+  MessageSquarePlus,
+  Pencil,
+  Plus,
+  Presentation,
+  Redo2,
+  Search,
+  Sigma,
+  Sparkles,
+  Table2,
+  TableProperties,
+  Tag,
+  Trash2,
+  Undo2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { ExcelLiveChartCard, type ExcelChartType } from './ExcelLiveChartCard';
+import { isNativeTauriRuntime, saveNativeDocument } from '../services/nativeBridge';
+import {
+  colIndexToLetter,
+  evaluateCellValue,
+  EXCEL_FUNCTION_CATALOG,
+  expandRange,
+  extractPrecedentRefs,
+  gridToCsv,
+  parseCellRef,
+  RU_EXCEL_FUNCTION_ALIASES,
+  solveGoalSeek,
+  type CellGrid,
+  type ExcelFunctionCategory,
+  type GoalSeekResult,
+  type NamedRangesMap,
+} from '../utils/formulaEngine';
+import {
+  buildXlsxBlob,
+  parseCsvToGrid,
+  parseXlsxBuffer,
+  type ExcelSheetData,
+  type SlideDocumentItem,
+} from '../utils/openXmlCodecs';
+
+export interface CellStyle {
+  bold?: boolean;
+  italic?: boolean;
+  align?: 'left' | 'center' | 'right';
+  bg?: string;
+  color?: string;
+  numFmt?: 'general' | 'rub' | 'percent' | 'decimal';
+}
+
+export interface ExcelWorkbookState {
+  title: string;
+  sheets: ExcelSheetData[];
+  csv: string;
+  stylesBySheet?: Record<string, Record<string, CellStyle>>;
+}
+
+interface OmniExcelEditorProps {
+  initialTitle?: string;
+  initialSheets?: ExcelSheetData[];
+  incomingWorkbook?: {
+    id: string;
+    title: string;
+    sheets: ExcelSheetData[];
+    stylesBySheet?: Record<string, Record<string, CellStyle>>;
+  } | null;
+  onConsumeIncoming?: () => void;
+  incomingFormula?: { id: string; formula: string } | null;
+  onConsumeFormula?: () => void;
+  incomingTableRows?: { id: string; rows: string[][]; sheetName?: string } | null;
+  onConsumeTableRows?: () => void;
+  onAskAiAboutCell?: (prompt: string) => void;
+  onSendTableToWord?: (htmlTable: string) => void;
+  onSendKpiToSlides?: (slide: SlideDocumentItem) => void;
+  onChangeState: (state: ExcelWorkbookState) => void;
+  onNotify: (msg: string) => void;
+}
+
+type ExcelRibbonTab = 'Файл' | 'Главная' | 'Вставка' | 'Формулы и Данные' | 'Вид';
+
+const FILL_SWATCHES = ['#FFFFFF', '#EFF6FF', '#ECFDF5', '#FEF9C3', '#FEE2E2', '#F3E8FF'];
+const TEXT_SWATCHES = ['#1E2430', '#185ABD', '#107C41', '#B91C1C', '#6D28D9'];
+
+const INITIAL_SHEETS: ExcelSheetData[] = [
+  {
+    id: 'sheet-budget',
+    name: 'Бюджет и KPI',
+    grid: {
+      A1: 'Статья расходов',
+      B1: 'Категория',
+      C1: 'План (₽)',
+      D1: 'Факт (₽)',
+      E1: 'Отклонение',
+      F1: 'Статус',
+      A2: 'Сервер и хранение',
+      B2: 'Инфраструктура',
+      C2: '18500',
+      D2: '16200',
+      E2: '=C2-D2',
+      F2: '=IF(E2>=0, "В бюджете", "Перерасход")',
+      A3: 'Разработка Rust/Tauri',
+      B3: 'Инженерия',
+      C3: '120000',
+      D3: '115000',
+      E3: '=C3-D3',
+      F3: '=IF(E3>=0, "В бюджете", "Перерасход")',
+      A4: 'Тестирование Android',
+      B4: 'QA',
+      C4: '35000',
+      D4: '38400',
+      E4: '=C4-D4',
+      F4: '=IF(E4>=0, "В бюджете", "Перерасход")',
+      A5: 'Дизайн и шрифты',
+      B5: 'UX',
+      C5: '28000',
+      D5: '24500',
+      E5: '=C5-D5',
+      F5: '=IF(E5>=0, "В бюджете", "Перерасход")',
+      A6: 'Резервный фонд',
+      B6: 'Резерв',
+      C6: '25000',
+      D6: '12000',
+      E6: '=C6-D6',
+      F6: '=IF(E6>=0, "В бюджете", "Перерасход")',
+      A7: 'ИТОГО',
+      B7: '=COUNTA(A2:A6)',
+      C7: '=SUM(C2:C6)',
+      D7: '=SUM(D2:D6)',
+      E7: '=SUM(E2:E6)',
+      F7: '=IF(E7>=0, "Экономия", "Дефицит")',
+      A8: 'Среднее значение',
+      C8: '=ROUND(AVERAGE(C2:C6), 0)',
+      D8: '=ROUND(AVERAGE(D2:D6), 0)',
+      E8: '=MEDIAN(E2:E6)',
+      F8: '=TODAY()',
+    },
+  },
+  {
+    id: 'sheet-sales',
+    name: 'Продажи Q4',
+    grid: {
+      A1: 'Регион',
+      B1: 'Сделок',
+      C1: 'Выручка',
+      D1: 'Средний чек',
+      A2: 'Москва',
+      B2: '42',
+      C2: '840000',
+      D2: '=ROUND(C2/B2, 0)',
+      A3: 'Санкт-Петербург',
+      B3: '28',
+      C3: '518000',
+      D3: '=ROUND(C3/B3, 0)',
+      A4: 'Казань',
+      B4: '19',
+      C4: '323000',
+      D4: '=ROUND(C4/B4, 0)',
+      A5: 'Екатеринбург',
+      B5: '24',
+      C5: '432000',
+      D5: '=ROUND(C5/B5, 0)',
+      A6: 'ИТОГО',
+      B6: '=SUM(B2:B5)',
+      C6: '=SUM(C2:C5)',
+      D6: '=ROUND(AVERAGE(D2:D5), 0)',
+    },
+  },
+];
+
+const INITIAL_STYLES: Record<string, Record<string, CellStyle>> = {
+  'sheet-budget': {
+    A1: { bold: true, bg: '#F1F5F9' },
+    B1: { bold: true, bg: '#F1F5F9' },
+    C1: { bold: true, bg: '#F1F5F9', align: 'right' },
+    D1: { bold: true, bg: '#F1F5F9', align: 'right' },
+    E1: { bold: true, bg: '#F1F5F9', align: 'right' },
+    F1: { bold: true, bg: '#F1F5F9' },
+    C2: { numFmt: 'rub', align: 'right' },
+    D2: { numFmt: 'rub', align: 'right' },
+    E2: { numFmt: 'rub', align: 'right' },
+    C3: { numFmt: 'rub', align: 'right' },
+    D3: { numFmt: 'rub', align: 'right' },
+    E3: { numFmt: 'rub', align: 'right' },
+    C4: { numFmt: 'rub', align: 'right' },
+    D4: { numFmt: 'rub', align: 'right' },
+    E4: { numFmt: 'rub', align: 'right' },
+    C5: { numFmt: 'rub', align: 'right' },
+    D5: { numFmt: 'rub', align: 'right' },
+    E5: { numFmt: 'rub', align: 'right' },
+    C6: { numFmt: 'rub', align: 'right' },
+    D6: { numFmt: 'rub', align: 'right' },
+    E6: { numFmt: 'rub', align: 'right' },
+    A7: { bold: true, bg: '#ECFDF5' },
+    B7: { bold: true, bg: '#ECFDF5', align: 'right' },
+    C7: { bold: true, bg: '#ECFDF5', color: '#107C41', numFmt: 'rub', align: 'right' },
+    D7: { bold: true, bg: '#ECFDF5', color: '#107C41', numFmt: 'rub', align: 'right' },
+    E7: { bold: true, bg: '#ECFDF5', color: '#107C41', numFmt: 'rub', align: 'right' },
+    F7: { bold: true, bg: '#ECFDF5', color: '#107C41' },
+  },
+};
+
+function formatNumberValue(val: string, fmt?: CellStyle['numFmt']): string {
+  if (!val || val.startsWith('#')) return val;
+  const num = Number(val);
+  if (Number.isNaN(num)) return val;
+  if (fmt === 'rub') return `${num.toLocaleString('ru-RU')} ₽`;
+  if (fmt === 'percent') return `${num}%`;
+  if (fmt === 'decimal') return num.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return val;
+}
+
+function triggerDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function shiftFormulaRowRefs(formula: string, deltaRow: number): string {
+  if (!formula.startsWith('=')) return formula;
+  return formula.replace(/\b([A-Z]+)(\d+)\b/gi, (_m, col: string, rowStr: string) => {
+    const nextRow = Math.max(1, Number(rowStr) + deltaRow);
+    return `${col.toUpperCase()}${nextRow}`;
+  });
+}
+
+const STORAGE_KEY_EXCEL = 'omnioffice_pro_excel_v3';
+
+export function OmniExcelEditor({
+  initialTitle = 'Бюджет_и_KPI.xlsx',
+  initialSheets,
+  incomingWorkbook,
+  onConsumeIncoming,
+  incomingFormula,
+  onConsumeFormula,
+  incomingTableRows,
+  onConsumeTableRows,
+  onAskAiAboutCell,
+  onSendTableToWord,
+  onSendKpiToSlides,
+  onChangeState,
+  onNotify,
+}: OmniExcelEditorProps) {
+  const savedExcel = useMemo(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_EXCEL);
+      if (!raw) return null;
+      return JSON.parse(raw) as {
+        title?: string;
+        sheets?: ExcelSheetData[];
+        stylesBySheet?: Record<string, Record<string, CellStyle>>;
+        colWidths?: Record<number, number>;
+      };
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const [ribbonTab, setRibbonTab] = useState<ExcelRibbonTab>('Главная');
+  const [title, setTitle] = useState(savedExcel?.title || initialTitle);
+  const [sheets, setSheets] = useState<ExcelSheetData[]>(
+    initialSheets && initialSheets.length > 0
+      ? initialSheets
+      : savedExcel?.sheets && savedExcel.sheets.length > 0
+        ? savedExcel.sheets
+        : INITIAL_SHEETS
+  );
+  const [activeSheetId, setActiveSheetId] = useState<string>(
+    (initialSheets && initialSheets[0]?.id) ||
+      (savedExcel?.sheets && savedExcel.sheets[0]?.id) ||
+      INITIAL_SHEETS[0].id
+  );
+  const [stylesBySheet, setStylesBySheet] = useState<Record<string, Record<string, CellStyle>>>(
+    savedExcel?.stylesBySheet || INITIAL_STYLES
+  );
+  const [colWidths, setColWidths] = useState<Record<number, number>>(savedExcel?.colWidths || {});
+
+  const [rows, setRows] = useState(20);
+  const [cols, setCols] = useState(8);
+  const [selectedCell, setSelectedCell] = useState('C7');
+  const [rangeAnchor, setRangeAnchor] = useState<string | null>(null);
+  const [filterQuery, setFilterQuery] = useState('');
+  const [freezeHeader, setFreezeHeader] = useState(true);
+  const [freezeFirstCol, setFreezeFirstCol] = useState(false);
+  const [showGridlines, setShowGridlines] = useState(true);
+  const [conditionalFmt, setConditionalFmt] = useState(true);
+  const [heatMapMode, setHeatMapMode] = useState(false);
+  const [showDataBars, setShowDataBars] = useState(false);
+  const [showFormulasMode, setShowFormulasMode] = useState(false);
+  const [showFormulaLibrary, setShowFormulaLibrary] = useState(false);
+  const [formulaSearch, setFormulaSearch] = useState('');
+  const [formulaCategory, setFormulaCategory] = useState<'Все' | ExcelFunctionCategory>('Все');
+  const [showNamedRanges, setShowNamedRanges] = useState(false);
+  const [namedRanges, setNamedRanges] = useState<NamedRangesMap>({
+    Бюджет: 'C2:C6',
+    Факт: 'D2:D6',
+  });
+  const [newRangeName, setNewRangeName] = useState('');
+  const [newRangeRef, setNewRangeRef] = useState('');
+  const [showFindBar, setShowFindBar] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [showChart, setShowChart] = useState(false);
+  const [chartType, setChartType] = useState<ExcelChartType>('bar');
+  const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [undoStack, setUndoStack] = useState<ExcelSheetData[][]>([]);
+  const [redoStack, setRedoStack] = useState<ExcelSheetData[][]>([]);
+  const [showPivotModal, setShowPivotModal] = useState(false);
+  const [pivotGroupCol, setPivotGroupCol] = useState(1);
+  const [pivotValueCol, setPivotValueCol] = useState(2);
+  const [pivotAgg, setPivotAgg] = useState<'SUM' | 'AVERAGE' | 'COUNT' | 'MIN' | 'MAX'>('SUM');
+  const [showGoalSeekModal, setShowGoalSeekModal] = useState(false);
+  const [goalTargetCell, setGoalTargetCell] = useState('C7');
+  const [goalTargetVal, setGoalTargetVal] = useState('250000');
+  const [goalChangingCell, setGoalChangingCell] = useState('C3');
+  const [goalResult, setGoalResult] = useState<GoalSeekResult | null>(null);
+  const [cellNotes, setCellNotes] = useState<Record<string, string>>({});
+  const [showNoteEditor, setShowNoteEditor] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [highlightPrecedents, setHighlightPrecedents] = useState(true);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeSheet = useMemo(
+    () => sheets.find((s) => s.id === activeSheetId) || sheets[0],
+    [sheets, activeSheetId]
+  );
+  const grid = activeSheet.grid;
+  const sheetStyles = stylesBySheet[activeSheet.id] || {};
+  const activeStyle = sheetStyles[selectedCell] || {};
+
+  // Sync changes upstream + auto-persist workbook and styles to localStorage
+  useEffect(() => {
+    onChangeState({
+      title,
+      sheets,
+      csv: gridToCsv(grid, rows, cols),
+      stylesBySheet,
+    });
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_EXCEL,
+        JSON.stringify({ title, sheets, stylesBySheet, colWidths })
+      );
+    } catch {
+      // ignore storage quota
+    }
+  }, [title, sheets, grid, rows, cols, stylesBySheet, colWidths]);
+
+  // Apply incoming workbook
+  useEffect(() => {
+    if (!incomingWorkbook) return;
+    setTitle(incomingWorkbook.title.endsWith('.xlsx') ? incomingWorkbook.title : `${incomingWorkbook.title}.xlsx`);
+    setSheets(incomingWorkbook.sheets);
+    setActiveSheetId(incomingWorkbook.sheets[0]?.id || 'sheet-1');
+    if (incomingWorkbook.stylesBySheet) {
+      setStylesBySheet(incomingWorkbook.stylesBySheet);
+    }
+    onConsumeIncoming?.();
+  }, [incomingWorkbook, onConsumeIncoming]);
+
+  // Apply AI-generated formula into active cell
+  useEffect(() => {
+    if (!incomingFormula) return;
+    setSheets((prev) =>
+      prev.map((sh) =>
+        sh.id === activeSheet.id
+          ? { ...sh, grid: { ...sh.grid, [selectedCell]: incomingFormula.formula } }
+          : sh
+      )
+    );
+    onConsumeFormula?.();
+  }, [incomingFormula, activeSheet.id, selectedCell, onConsumeFormula]);
+
+  // Apply AI-generated table rows as a new sheet or active sheet fill
+  useEffect(() => {
+    if (!incomingTableRows || incomingTableRows.rows.length === 0) return;
+    const newGrid: CellGrid = {};
+    incomingTableRows.rows.forEach((rowCells, rIdx) => {
+      rowCells.forEach((val, cIdx) => {
+        newGrid[`${colIndexToLetter(cIdx)}${rIdx + 1}`] = val;
+      });
+    });
+    const newSheetId = `ai-table-${Date.now()}`;
+    const newSheet: ExcelSheetData = {
+      id: newSheetId,
+      name: incomingTableRows.sheetName || `ИИ-таблица ${sheets.length + 1}`,
+      grid: newGrid,
+    };
+    setSheets((prev) => [...prev, newSheet]);
+    setActiveSheetId(newSheetId);
+    onConsumeTableRows?.();
+  }, [incomingTableRows, onConsumeTableRows]);
+
+  const handleExportJson = () => {
+    const headers: string[] = [];
+    for (let c = 0; c < cols; c += 1) {
+      headers.push(evaluateCellValue(`${colIndexToLetter(c)}1`, grid, new Set(), namedRanges) || colIndexToLetter(c));
+    }
+    const records: Array<Record<string, string>> = [];
+    for (let r = 2; r <= rows; r += 1) {
+      const obj: Record<string, string> = {};
+      let hasData = false;
+      for (let c = 0; c < cols; c += 1) {
+        const val = evaluateCellValue(`${colIndexToLetter(c)}${r}`, grid, new Set(), namedRanges);
+        if (val.trim()) hasData = true;
+        obj[headers[c]] = val;
+      }
+      if (hasData) records.push(obj);
+    }
+    const blob = new Blob([JSON.stringify({ sheet: activeSheet.name, rows: records }, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    triggerDownload(blob, `${title.replace(/\.xlsx$/i, '')}.json`);
+    onNotify('Активный лист экспортирован в JSON.');
+  };
+
+  const filteredFormulaCatalog = useMemo(() => {
+    const q = formulaSearch.trim().toLowerCase();
+    const mappedRu = RU_EXCEL_FUNCTION_ALIASES[formulaSearch.trim().toUpperCase()]?.toLowerCase();
+    return EXCEL_FUNCTION_CATALOG.filter((fn) => {
+      if (formulaCategory !== 'Все' && fn.category !== formulaCategory) return false;
+      if (!q) return true;
+      return (
+        fn.name.toLowerCase().includes(q) ||
+        (mappedRu ? fn.name.toLowerCase() === mappedRu : false) ||
+        fn.description.toLowerCase().includes(q) ||
+        fn.signature.toLowerCase().includes(q)
+      );
+    });
+  }, [formulaSearch, formulaCategory]);
+
+  // Keyboard shortcuts: Ctrl+H Find & Replace, Ctrl+` Show Formulas
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === '`') {
+        e.preventDefault();
+        setShowFormulasMode((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const startResizeColumn = (colIdx: number, startX: number) => {
+    const initialW = colWidths[colIdx] || 130;
+    const onMove = (ev: MouseEvent) => {
+      const nextW = Math.max(76, Math.min(360, initialW + (ev.clientX - startX)));
+      setColWidths((prev) => ({ ...prev, [colIdx]: nextW }));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const handleFindReplaceExcel = () => {
+    if (!findQuery.trim()) return;
+    const needle = findQuery.trim().toLowerCase();
+    let replaced = 0;
+    mutateGrid((prev) => {
+      const next = { ...prev };
+      for (const [k, v] of Object.entries(next)) {
+        if (v.toLowerCase().includes(needle)) {
+          const re = new RegExp(findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+          next[k] = v.replace(re, replaceQuery);
+          replaced += 1;
+        }
+      }
+      return next;
+    });
+    onNotify(replaced > 0 ? `Заменено ячеек: ${replaced}.` : `Совпадений для «${findQuery}» не найдено.`);
+  };
+
+  const handleRemoveDuplicateRows = () => {
+    const seen = new Set<string>();
+    const keptRows: string[][] = [];
+    let removed = 0;
+    for (let r = 2; r <= rows; r += 1) {
+      const vals = Array.from({ length: cols }, (_, c) => grid[`${colIndexToLetter(c)}${r}`] ?? '');
+      if (vals.every((v) => v.trim() === '')) continue;
+      const key = vals.map((v) => v.trim().toLowerCase()).join('|');
+      if (seen.has(key)) {
+        removed += 1;
+      } else {
+        seen.add(key);
+        keptRows.push(vals);
+      }
+    }
+    if (removed === 0) {
+      onNotify('Дублирующиеся строки не найдены.');
+      return;
+    }
+    mutateGrid((prev) => {
+      const next: CellGrid = {};
+      for (let c = 0; c < cols; c += 1) {
+        const hdr = `${colIndexToLetter(c)}1`;
+        if (prev[hdr]) next[hdr] = prev[hdr];
+      }
+      keptRows.forEach((vals, idx) => {
+        vals.forEach((val, c) => {
+          if (val) next[`${colIndexToLetter(c)}${idx + 2}`] = val;
+        });
+      });
+      return next;
+    });
+    onNotify(`Удалено дублирующихся строк: ${removed}.`);
+  };
+
+  const handleGeneratePivotSheet = () => {
+    const groups = new Map<string, { count: number; sumC: number; sumD: number }>();
+    for (let r = 2; r <= rows; r += 1) {
+      const cat = evaluateCellValue(`B${r}`, grid).trim() || evaluateCellValue(`A${r}`, grid).trim();
+      const labelA = evaluateCellValue(`A${r}`, grid).trim();
+      if (!cat || /^ИТОГО|Среднее/i.test(labelA)) continue;
+      const valC = Number(evaluateCellValue(`C${r}`, grid)) || 0;
+      const valD = Number(evaluateCellValue(`D${r}`, grid)) || 0;
+      const cur = groups.get(cat) || { count: 0, sumC: 0, sumD: 0 };
+      cur.count += 1;
+      cur.sumC += valC;
+      cur.sumD += valD;
+      groups.set(cat, cur);
+    }
+    if (groups.size === 0) {
+      onNotify('Недостаточно данных в столбцах A–D для построения сводной таблицы.');
+      return;
+    }
+    const pivotGrid: CellGrid = {
+      A1: 'Категория (Сводная)',
+      B1: 'Кол-во строк',
+      C1: 'Сумма План (C)',
+      D1: 'Сумма Факт (D)',
+      E1: 'Разница',
+    };
+    const pivotStyles: Record<string, CellStyle> = {
+      A1: { bold: true, bg: '#F1F5F9' },
+      B1: { bold: true, bg: '#F1F5F9', align: 'right' },
+      C1: { bold: true, bg: '#F1F5F9', align: 'right' },
+      D1: { bold: true, bg: '#F1F5F9', align: 'right' },
+      E1: { bold: true, bg: '#F1F5F9', align: 'right' },
+    };
+    let r = 2;
+    for (const [cat, agg] of groups.entries()) {
+      pivotGrid[`A${r}`] = cat;
+      pivotGrid[`B${r}`] = String(agg.count);
+      pivotGrid[`C${r}`] = String(agg.sumC);
+      pivotGrid[`D${r}`] = String(agg.sumD);
+      pivotGrid[`E${r}`] = `=C${r}-D${r}`;
+      pivotStyles[`C${r}`] = { numFmt: 'rub', align: 'right' };
+      pivotStyles[`D${r}`] = { numFmt: 'rub', align: 'right' };
+      pivotStyles[`E${r}`] = { numFmt: 'rub', align: 'right' };
+      r += 1;
+    }
+    pivotGrid[`A${r}`] = 'ИТОГО ПО СВОДНОЙ';
+    pivotGrid[`B${r}`] = `=SUM(B2:B${r - 1})`;
+    pivotGrid[`C${r}`] = `=SUM(C2:C${r - 1})`;
+    pivotGrid[`D${r}`] = `=SUM(D2:D${r - 1})`;
+    pivotGrid[`E${r}`] = `=SUM(E2:E${r - 1})`;
+    pivotStyles[`A${r}`] = { bold: true, bg: '#ECFDF5' };
+    pivotStyles[`B${r}`] = { bold: true, bg: '#ECFDF5', align: 'right' };
+    pivotStyles[`C${r}`] = { bold: true, bg: '#ECFDF5', color: '#107C41', numFmt: 'rub', align: 'right' };
+    pivotStyles[`D${r}`] = { bold: true, bg: '#ECFDF5', color: '#107C41', numFmt: 'rub', align: 'right' };
+    pivotStyles[`E${r}`] = { bold: true, bg: '#ECFDF5', color: '#107C41', numFmt: 'rub', align: 'right' };
+
+    const newId = `pivot-${Date.now()}`;
+    setSheets((prev) => [...prev, { id: newId, name: `Сводная_${activeSheet.name.slice(0, 14)}`, grid: pivotGrid }]);
+    setStylesBySheet((prev) => ({ ...prev, [newId]: pivotStyles }));
+    setActiveSheetId(newId);
+    onNotify(`Сводная таблица по ${groups.size} категориям создана на новом листе.`);
+  };
+
+  const handleSendCurrentTableToWord = () => {
+    if (!onSendTableToWord) return;
+    let maxRow = 1;
+    let maxCol = 1;
+    for (let r = 1; r <= rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        if ((grid[`${colIndexToLetter(c)}${r}`] ?? '').trim() !== '') {
+          maxRow = Math.max(maxRow, r);
+          maxCol = Math.max(maxCol, c + 1);
+        }
+      }
+    }
+    const rowsHtml: string[] = [];
+    for (let r = 1; r <= Math.min(maxRow, 15); r += 1) {
+      const cellsHtml: string[] = [];
+      for (let c = 0; c < Math.min(maxCol, 8); c += 1) {
+        const ref = `${colIndexToLetter(c)}${r}`;
+        const val = formatNumberValue(evaluateCellValue(ref, grid), sheetStyles[ref]?.numFmt);
+        const tag = r === 1 ? 'th' : 'td';
+        cellsHtml.push(`<${tag}>${val || '—'}</${tag}>`);
+      }
+      rowsHtml.push(`<tr>${cellsHtml.join('')}</tr>`);
+    }
+    onSendTableToWord(`<h2>Таблица из OmniExcel: ${activeSheet.name}</h2><table><tbody>${rowsHtml.join('')}</tbody></table>`);
+  };
+
+  const handleSendCurrentKpiToSlides = () => {
+    if (!onSendKpiToSlides) return;
+    const metricsLines: string[] = [];
+    for (let r = 2; r <= Math.min(rows, 8); r += 1) {
+      const name = evaluateCellValue(`A${r}`, grid).trim();
+      const val = evaluateCellValue(`C${r}`, grid).trim();
+      if (name && val && !/^Среднее/i.test(name)) {
+        const num = Number(val);
+        const formatted = Number.isFinite(num) ? `${num.toLocaleString('ru-RU')} ₽` : val;
+        metricsLines.push(`${formatted} | ${name}`);
+      }
+    }
+    onSendKpiToSlides({
+      id: `excel-kpi-${Date.now()}`,
+      title: `Сводка из Excel: ${activeSheet.name}`,
+      subtitle: `Автоматический импорт ключевых показателей (${new Date().toLocaleDateString('ru-RU')})`,
+      body: metricsLines.slice(0, 4).join('\n') || '0 ₽ | Нет данных',
+      notes: `Слайд сформирован напрямую из книги ${title} (лист «${activeSheet.name}»).`,
+      layout: 'metrics',
+      transition: 'fade',
+    });
+  };
+
+  // Column maximums for In-Cell Data Bars & Heat Map visualization
+  const colMaxNumeric = useMemo(() => {
+    if (!showDataBars && !heatMapMode) return {} as Record<number, number>;
+    const maxMap: Record<number, number> = {};
+    for (let c = 0; c < cols; c += 1) {
+      let maxVal = 0;
+      for (let r = 2; r <= rows; r += 1) {
+        const ref = `${colIndexToLetter(c)}${r}`;
+        const label = evaluateCellValue(`A${r}`, grid);
+        if (/^ИТОГО/i.test(label)) continue;
+        const n = Math.abs(Number(evaluateCellValue(ref, grid)));
+        if (Number.isFinite(n) && n > maxVal) maxVal = n;
+      }
+      if (maxVal > 0) maxMap[c] = maxVal;
+    }
+    return maxMap;
+  }, [showDataBars, grid, rows, cols]);
+
+  const mutateGrid = (updater: (prev: CellGrid) => CellGrid) => {
+    setSheets((prevSheets) => {
+      setUndoStack((u) => [...u.slice(-24), prevSheets]);
+      setRedoStack([]);
+      return prevSheets.map((sh) =>
+        sh.id === activeSheet.id ? { ...sh, grid: updater(sh.grid) } : sh
+      );
+    });
+  };
+
+  const handleCellChange = (cellId: string, val: string) => {
+    mutateGrid((prev) => ({ ...prev, [cellId]: val }));
+  };
+
+  const selectedRangeCells = useMemo(() => {
+    if (!rangeAnchor || rangeAnchor === selectedCell) return [selectedCell];
+    const expanded = expandRange(rangeAnchor, selectedCell);
+    return expanded.length > 0 ? expanded : [selectedCell];
+  }, [rangeAnchor, selectedCell]);
+
+  const selectedRangeSet = useMemo(() => new Set(selectedRangeCells), [selectedRangeCells]);
+
+  const updateSelectedCellsStyle = (patch: Partial<CellStyle>) => {
+    setStylesBySheet((prev) => {
+      const current = { ...(prev[activeSheet.id] || {}) };
+      for (const ref of selectedRangeCells) {
+        current[ref] = { ...(current[ref] || {}), ...patch };
+      }
+      return { ...prev, [activeSheet.id]: current };
+    });
+  };
+
+  // Formula autocomplete candidates when typing `=...` (supports both EN and RU Excel names!)
+  const rawFormula = grid[selectedCell] ?? '';
+  const autocompleteSuggestions = useMemo(() => {
+    if (!rawFormula.startsWith('=')) return [];
+    const tokenMatch = /^=([A-ZА-ЯЁ.0-9]*)$/i.exec(rawFormula.trim());
+    if (!tokenMatch) return [];
+    const prefix = tokenMatch[1].toUpperCase();
+    if (!prefix) return EXCEL_FUNCTION_CATALOG.slice(0, 7);
+    // Check Russian alias prefixes first
+    const ruMatchedCanonicals = new Set<string>();
+    for (const [ruName, enName] of Object.entries(RU_EXCEL_FUNCTION_ALIASES)) {
+      if (ruName.startsWith(prefix)) ruMatchedCanonicals.add(enName);
+    }
+    return EXCEL_FUNCTION_CATALOG.filter(
+      (fn) => fn.name.startsWith(prefix) || ruMatchedCanonicals.has(fn.name)
+    ).slice(0, 8);
+  }, [rawFormula]);
+
+  const precedentSet = useMemo(() => {
+    if (!highlightPrecedents || !rawFormula.startsWith('=')) return new Set<string>();
+    return new Set(extractPrecedentRefs(rawFormula, namedRanges));
+  }, [highlightPrecedents, rawFormula, namedRanges]);
+
+  // Live Pivot Table computation
+  const sheetHeaders = useMemo(() => {
+    const out: Array<{ col: number; label: string }> = [];
+    for (let c = 0; c < cols; c += 1) {
+      const h = evaluateCellValue(`${colIndexToLetter(c)}1`, grid, new Set(), namedRanges).trim();
+      out.push({ col: c, label: h || `Столбец ${colIndexToLetter(c)}` });
+    }
+    return out;
+  }, [cols, grid, namedRanges]);
+
+  const pivotSummary = useMemo(() => {
+    const groups = new Map<string, number[]>();
+    const gLetter = colIndexToLetter(pivotGroupCol);
+    const vLetter = colIndexToLetter(pivotValueCol);
+    for (let r = 2; r <= rows; r += 1) {
+      const firstCell = evaluateCellValue(`A${r}`, grid, new Set(), namedRanges).trim();
+      if (/^ИТОГО|Среднее/i.test(firstCell)) continue;
+      const gKey = evaluateCellValue(`${gLetter}${r}`, grid, new Set(), namedRanges).trim();
+      if (!gKey) continue;
+      const vRaw = evaluateCellValue(`${vLetter}${r}`, grid, new Set(), namedRanges).trim();
+      const num = Number(vRaw.replace(',', '.'));
+      const arr = groups.get(gKey) || [];
+      if (Number.isFinite(num)) arr.push(num);
+      else if (pivotAgg === 'COUNT') arr.push(1);
+      groups.set(gKey, arr);
+    }
+    const items = Array.from(groups.entries()).map(([group, vals]) => {
+      let value = 0;
+      if (pivotAgg === 'COUNT') value = vals.length;
+      else if (vals.length > 0) {
+        if (pivotAgg === 'SUM') value = vals.reduce((a, b) => a + b, 0);
+        else if (pivotAgg === 'AVERAGE') value = vals.reduce((a, b) => a + b, 0) / vals.length;
+        else if (pivotAgg === 'MIN') value = Math.min(...vals);
+        else value = Math.max(...vals);
+      }
+      return { group, count: vals.length, value: Number(value.toFixed(2)) };
+    });
+    const grandTotal = items.reduce((acc, it) => acc + it.value, 0);
+    return { items, grandTotal: Number(grandTotal.toFixed(2)) };
+  }, [grid, rows, pivotGroupCol, pivotValueCol, pivotAgg, namedRanges]);
+
+  const handleInsertPivotSheet = () => {
+    const newGrid: CellGrid = {
+      A1: sheetHeaders[pivotGroupCol]?.label || 'Группа',
+      B1: 'Записей',
+      C1: `${pivotAgg}(${sheetHeaders[pivotValueCol]?.label || 'Значение'})`,
+    };
+    pivotSummary.items.forEach((item, idx) => {
+      const rowNum = idx + 2;
+      newGrid[`A${rowNum}`] = item.group;
+      newGrid[`B${rowNum}`] = String(item.count);
+      newGrid[`C${rowNum}`] = String(item.value);
+    });
+    const totalRow = pivotSummary.items.length + 2;
+    newGrid[`A${totalRow}`] = 'ИТОГО';
+    newGrid[`B${totalRow}`] = `=SUM(B2:B${Math.max(2, totalRow - 1)})`;
+    newGrid[`C${totalRow}`] = `=SUM(C2:C${Math.max(2, totalRow - 1)})`;
+
+    const id = `pivot-${Date.now()}`;
+    setSheets((prev) => [...prev, { id, name: `Сводная ${prev.length + 1}`, grid: newGrid }]);
+    setActiveSheetId(id);
+    setShowPivotModal(false);
+    onNotify(`Создан лист со сводной таблицей (${pivotSummary.items.length} групп).`);
+  };
+
+  // Live selection aggregations for status bar (just like MS Excel!)
+  const rangeSummary = useMemo(() => {
+    const nums: number[] = [];
+    for (const ref of selectedRangeCells) {
+      const evaluated = evaluateCellValue(ref, grid, new Set(), namedRanges);
+      if (evaluated !== '' && !evaluated.startsWith('#')) {
+        const n = Number(evaluated);
+        if (Number.isFinite(n)) nums.push(n);
+      }
+    }
+    if (nums.length === 0) return null;
+    const sum = nums.reduce((a, b) => a + b, 0);
+    return {
+      count: nums.length,
+      sum,
+      avg: sum / nums.length,
+      min: Math.min(...nums),
+      max: Math.max(...nums),
+    };
+  }, [selectedRangeCells, grid, namedRanges]);
+
+  // Chart data from columns A (label) & C (value)
+  const chartData = useMemo(() => {
+    const out: Array<{ label: string; value: number }> = [];
+    for (let r = 2; r <= Math.min(rows, 12); r += 1) {
+      const label = evaluateCellValue(`A${r}`, grid).trim();
+      const val = Number(evaluateCellValue(`C${r}`, grid));
+      if (label && !/^ИТОГО|Среднее/i.test(label) && Number.isFinite(val) && val > 0) {
+        out.push({ label, value: val });
+      }
+    }
+    return out;
+  }, [grid, rows]);
+
+  const handleSortSelectedColumn = (direction: 'asc' | 'desc') => {
+    const parsed = parseCellRef(selectedCell);
+    if (!parsed) return;
+    const sortColLetter = colIndexToLetter(parsed.col);
+    mutateGrid((prev) => {
+      const next: CellGrid = { ...prev };
+      const dataRows: Array<{ key: string; num: number; values: string[] }> = [];
+      let lastDataRow = 1;
+      for (let r = 2; r <= rows; r += 1) {
+        const rowVals: string[] = [];
+        let hasAny = false;
+        for (let c = 0; c < cols; c += 1) {
+          const v = prev[`${colIndexToLetter(c)}${r}`] ?? '';
+          if (v.trim() !== '') hasAny = true;
+          rowVals.push(v);
+        }
+        if (!hasAny) continue;
+        // Keep ИТОГО / Среднее summary rows untouched
+        if (/^ИТОГО|Среднее/i.test(rowVals[0] || '')) break;
+        lastDataRow = r;
+        const evalKey = evaluateCellValue(`${sortColLetter}${r}`, prev);
+        dataRows.push({
+          key: evalKey.toLowerCase(),
+          num: Number(evalKey),
+          values: rowVals,
+        });
+      }
+      dataRows.sort((a, b) => {
+        const bothNum = Number.isFinite(a.num) && Number.isFinite(b.num);
+        const cmp = bothNum ? a.num - b.num : a.key.localeCompare(b.key, 'ru');
+        return direction === 'asc' ? cmp : -cmp;
+      });
+      dataRows.forEach((rowObj, idx) => {
+        const targetRow = idx + 2;
+        if (targetRow <= lastDataRow) {
+          rowObj.values.forEach((v, c) => {
+            next[`${colIndexToLetter(c)}${targetRow}`] = v;
+          });
+        }
+      });
+      return next;
+    });
+    onNotify(`Столбец ${sortColLetter} отсортирован (${direction === 'asc' ? 'А→Я' : 'Я→А'}).`);
+  };
+
+  const handleFillDown = () => {
+    const parsed = parseCellRef(selectedCell);
+    if (!parsed) return;
+    const sourceVal = grid[selectedCell] ?? '';
+    const colLetter = colIndexToLetter(parsed.col);
+    mutateGrid((prev) => {
+      const next = { ...prev };
+      for (let step = 1; step <= 4 && parsed.row + step <= rows; step += 1) {
+        const targetRef = `${colLetter}${parsed.row + step}`;
+        next[targetRef] = shiftFormulaRowRefs(sourceVal, step);
+      }
+      return next;
+    });
+    onNotify(`Значение/формула из ${selectedCell} протянуты на 4 строки вниз.`);
+  };
+
+  const handleCellKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, r: number, c: number) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const nextR = e.shiftKey ? Math.max(1, r - 1) : Math.min(rows, r + 1);
+      setRangeAnchor(null);
+      setSelectedCell(`${colIndexToLetter(c)}${nextR}`);
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      const nextC = e.shiftKey ? Math.max(0, c - 1) : Math.min(cols - 1, c + 1);
+      setRangeAnchor(null);
+      setSelectedCell(`${colIndexToLetter(nextC)}${r}`);
+    } else if (e.key === 'ArrowDown' && e.altKey) {
+      e.preventDefault();
+      setSelectedCell(`${colIndexToLetter(c)}${Math.min(rows, r + 1)}`);
+    } else if (e.key === 'ArrowUp' && e.altKey) {
+      e.preventDefault();
+      setSelectedCell(`${colIndexToLetter(c)}${Math.max(1, r - 1)}`);
+    }
+  };
+
+  const handlePasteTsv = (e: React.ClipboardEvent<HTMLInputElement>, startRow: number, startCol: number) => {
+    const text = e.clipboardData.getData('text/plain');
+    if (!text.includes('\t') && !text.includes('\n')) return;
+    e.preventDefault();
+    const lines = text.replace(/\r\n/g, '\n').split('\n').filter((l) => l.length > 0);
+    mutateGrid((prev) => {
+      const next = { ...prev };
+      lines.forEach((line, rOff) => {
+        const vals = line.split('\t');
+        vals.forEach((val, cOff) => {
+          const r = startRow + rOff;
+          const c = startCol + cOff;
+          if (r <= 60 && c < 20) {
+            next[`${colIndexToLetter(c)}${r}`] = val.trim();
+          }
+        });
+      });
+      return next;
+    });
+    onNotify(`Вставлен табличный диапазон (${lines.length} строк).`);
+  };
+
+  const handleExportXlsx = async () => {
+    const cleanName = title.endsWith('.xlsx') ? title : `${title}.xlsx`;
+    const blob = await buildXlsxBlob(sheets);
+    if (isNativeTauriRuntime()) {
+      try {
+        const savedPath = await saveNativeDocument(cleanName, new Uint8Array(await blob.arrayBuffer()));
+        onNotify(`Книга сохранена на диск через Rust: ${savedPath}`);
+        return;
+      } catch {
+        // Fallback
+      }
+    }
+    triggerDownload(blob, cleanName);
+    onNotify(`Экспортирована книга Excel «${cleanName}» (${sheets.length} лист.).`);
+  };
+
+  const handleExportCsv = () => {
+    const csv = gridToCsv(grid, rows, cols);
+    const cleanName = title.replace(/\.xlsx$/i, '') + '.csv';
+    triggerDownload(new Blob([csv], { type: 'text/csv;charset=utf-8' }), cleanName);
+    onNotify(`Экспортирован CSV «${cleanName}».`);
+  };
+
+  const handleImportWorkbook = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      if (file.name.toLowerCase().endsWith('.xlsx')) {
+        const parsed = await parseXlsxBuffer(await file.arrayBuffer());
+        setSheets(parsed);
+        setActiveSheetId(parsed[0].id);
+        setTitle(file.name);
+        onNotify(`Открыта книга Excel «${file.name}» (${parsed.length} лист.).`);
+      } else {
+        const csvGrid = parseCsvToGrid(await file.text());
+        const sheetId = `csv-${Date.now()}`;
+        setSheets([{ id: sheetId, name: 'CSV', grid: csvGrid }]);
+        setActiveSheetId(sheetId);
+        setTitle(file.name.replace(/\.csv$/i, '.xlsx'));
+        onNotify(`Импортирован CSV «${file.name}».`);
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Не удалось открыть таблицу.');
+    }
+  };
+
+  const visibleRowIndices = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase();
+    const result: number[] = [];
+    for (let r = 1; r <= rows; r += 1) {
+      if (r === 1 || !q) {
+        result.push(r);
+        continue;
+      }
+      let matched = false;
+      for (let c = 0; c < cols; c += 1) {
+        const val = evaluateCellValue(`${colIndexToLetter(c)}${r}`, grid).toLowerCase();
+        if (val.includes(q)) {
+          matched = true;
+          break;
+        }
+      }
+      if (matched) result.push(r);
+    }
+    return result;
+  }, [filterQuery, rows, cols, grid]);
+
+  return (
+    <div className="flex flex-1 flex-col bg-[#F3F4F6]">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".xlsx,.csv"
+        onChange={(e) => void handleImportWorkbook(e)}
+        className="hidden"
+      />
+
+      {/* Excel Ribbon Sub-Tabs */}
+      <div
+        className="no-print flex items-center gap-1 border-b border-[#E2E5EC] bg-[#F8FAFC] px-3 text-xs overflow-x-auto"
+        role="tablist"
+        aria-label="Вкладки ленты MS Office"
+      >
+        {(['Файл', 'Главная', 'Вставка', 'Формулы и Данные', 'Вид'] as const).map((tab) => {
+          const active = ribbonTab === tab;
+          return (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setRibbonTab(tab)}
+              className={`relative px-3 py-2 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                active ? 'text-[#107C41] font-semibold' : 'text-[#475569] hover:text-[#1E2430]'
+              }`}
+            >
+              {tab}
+              {active && (
+                <span
+                  className="absolute bottom-0 left-2 right-2 h-[2px] rounded-t bg-[#107C41]"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Contextual Excel Ribbon Commands */}
+      <div className="no-print flex flex-wrap items-center gap-1.5 border-b border-[#D8DDE6] bg-white px-3 py-1.5 text-xs">
+        {ribbonTab === 'Файл' && (
+          <>
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#525C6E]">
+              <span>Книга:</span>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-44 rounded border border-[#CBD5E1] px-2 py-1 text-xs font-medium text-[#1E2430]"
+              />
+            </label>
+            <div className="h-5 w-px bg-[#E2E5EC]" />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#1E2430] hover:bg-[#F3F4F6]"
+            >
+              <Upload className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>Открыть .xlsx / .csv</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportXlsx()}
+              className="inline-flex items-center gap-1.5 rounded bg-[#ECFDF5] px-2.5 py-1.5 font-semibold text-[#107C41] hover:bg-[#D1FAE5]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Сохранить .xlsx</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>CSV</span>
+            </button>
+          </>
+        )}
+
+        {ribbonTab === 'Главная' && (
+          <>
+            <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E2E5EC]">
+              <button
+                type="button"
+                disabled={undoStack.length === 0}
+                onClick={() => {
+                  const prev = undoStack[undoStack.length - 1];
+                  if (!prev) return;
+                  setUndoStack((u) => u.slice(0, -1));
+                  setRedoStack((r) => [...r, sheets]);
+                  setSheets(prev);
+                }}
+                aria-label="Отменить"
+                className="rounded p-1.5 text-[#334155] hover:bg-[#F3F4F6] disabled:opacity-35"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={redoStack.length === 0}
+                onClick={() => {
+                  const next = redoStack[redoStack.length - 1];
+                  if (!next) return;
+                  setRedoStack((r) => r.slice(0, -1));
+                  setUndoStack((u) => [...u, sheets]);
+                  setSheets(next);
+                }}
+                aria-label="Повторить"
+                className="rounded p-1.5 text-[#334155] hover:bg-[#F3F4F6] disabled:opacity-35"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {/* Per-cell Typography */}
+            <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E2E5EC]">
+              <button
+                type="button"
+                onClick={() => updateSelectedCellsStyle({ bold: !activeStyle.bold })}
+                aria-pressed={Boolean(activeStyle.bold)}
+                title="Полужирный для ячейки"
+                className={`rounded p-1.5 ${activeStyle.bold ? 'bg-[#ECFDF5] text-[#107C41]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+              >
+                <Bold className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => updateSelectedCellsStyle({ italic: !activeStyle.italic })}
+                aria-pressed={Boolean(activeStyle.italic)}
+                title="Курсив для ячейки"
+                className={`rounded p-1.5 ${activeStyle.italic ? 'bg-[#ECFDF5] text-[#107C41]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+              >
+                <Italic className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => updateSelectedCellsStyle({ align: 'left' })}
+                title="По левому краю"
+                className={`rounded p-1.5 ${activeStyle.align === 'left' ? 'bg-[#ECFDF5] text-[#107C41]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+              >
+                <AlignLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => updateSelectedCellsStyle({ align: 'center' })}
+                title="По центру"
+                className={`rounded p-1.5 ${activeStyle.align === 'center' ? 'bg-[#ECFDF5] text-[#107C41]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+              >
+                <AlignCenter className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => updateSelectedCellsStyle({ align: 'right' })}
+                title="По правому краю"
+                className={`rounded p-1.5 ${activeStyle.align === 'right' ? 'bg-[#ECFDF5] text-[#107C41]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+              >
+                <AlignRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {/* Per-cell Fill Swatches */}
+            <div className="flex items-center gap-1 pr-1.5 border-r border-[#E2E5EC]" title="Заливка ячейки">
+              <span className="text-[10px] text-[#64748B]">Фон:</span>
+              {FILL_SWATCHES.map((bg) => (
+                <button
+                  key={bg}
+                  type="button"
+                  onClick={() => updateSelectedCellsStyle({ bg })}
+                  aria-label={`Заливка ${bg}`}
+                  className="h-4 w-4 rounded border border-[#CBD5E1] transition-transform hover:scale-110"
+                  style={{ backgroundColor: bg }}
+                />
+              ))}
+            </div>
+
+            {/* Per-cell Text Swatches */}
+            <div className="hidden md:flex items-center gap-1 pr-1.5 border-r border-[#E2E5EC]" title="Цвет шрифта">
+              <span className="text-[10px] text-[#64748B]">Цвет:</span>
+              {TEXT_SWATCHES.map((color) => (
+                <button
+                  key={color}
+                  type="button"
+                  onClick={() => updateSelectedCellsStyle({ color })}
+                  aria-label={`Цвет текста ${color}`}
+                  className="h-4 w-4 rounded-full border border-[#CBD5E1]"
+                  style={{ backgroundColor: color }}
+                />
+              ))}
+            </div>
+
+            {/* Per-cell Number Formats */}
+            <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E2E5EC]">
+              {(
+                [
+                  { id: 'general', label: '123' },
+                  { id: 'rub', label: '₽' },
+                  { id: 'percent', label: '%' },
+                  { id: 'decimal', label: '0.00' },
+                ] as const
+              ).map((fmt) => (
+                <button
+                  key={fmt.id}
+                  type="button"
+                  onClick={() => updateSelectedCellsStyle({ numFmt: fmt.id, align: 'right' })}
+                  className={`rounded px-2 py-1 font-mono text-[11px] ${
+                    (activeStyle.numFmt || 'general') === fmt.id
+                      ? 'bg-[#ECFDF5] font-semibold text-[#107C41]'
+                      : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  {fmt.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleFillDown}
+              title="Протянуть значение/формулу вниз на 4 строки"
+              className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap"
+            >
+              <ArrowDownToLine className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>Протянуть ↓</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setRows((r) => Math.min(60, r + 5))}
+              className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Строки</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCols((c) => Math.min(20, c + 1))}
+              className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Столбец</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleExportXlsx()}
+              className="ml-auto inline-flex items-center gap-1.5 rounded bg-[#ECFDF5] px-2.5 py-1.5 font-semibold text-[#107C41] hover:bg-[#D1FAE5] whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Экспорт .xlsx</span>
+            </button>
+          </>
+        )}
+
+        {ribbonTab === 'Вставка' && (
+          <>
+            <button
+              type="button"
+              onClick={() => setShowChart((v) => !v)}
+              aria-pressed={showChart}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-semibold ${
+                showChart ? 'bg-[#ECFDF5] text-[#107C41]' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              <span>{showChart ? 'Скрыть диаграмму' : 'Вставить диаграмму'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleGeneratePivotSheet}
+              className="inline-flex items-center gap-1.5 rounded bg-[#ECFDF5] px-2.5 py-1.5 font-semibold text-[#107C41] hover:bg-[#D1FAE5]"
+            >
+              <TableProperties className="h-3.5 w-3.5" />
+              <span>Сводная таблица</span>
+            </button>
+            {onSendTableToWord && (
+              <button
+                type="button"
+                onClick={handleSendCurrentTableToWord}
+                className="inline-flex items-center gap-1.5 rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 font-medium text-[#185ABD] hover:bg-[#EFF6FF]"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>Вставить в Word</span>
+              </button>
+            )}
+            {onSendKpiToSlides && (
+              <button
+                type="button"
+                onClick={handleSendCurrentKpiToSlides}
+                className="inline-flex items-center gap-1.5 rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 font-medium text-[#C43E1C] hover:bg-[#FFF7ED]"
+              >
+                <Presentation className="h-3.5 w-3.5" />
+                <span>KPI-слайд в PowerPoint</span>
+              </button>
+            )}
+            <div className="h-5 w-px bg-[#E2E5EC]" />
+            <span className="text-[11px] text-[#525C6E]">Быстрые формулы:</span>
+            {[
+              { label: '=SUM', val: '=SUM(C2:C6)' },
+              { label: '=XLOOKUP', val: '=XLOOKUP(A2, A2:A6, D2:D6, "Нет")' },
+              { label: '=SUMIFS', val: '=SUMIFS(C2:C6, F2:F6, "В бюджете")' },
+              { label: '=PMT', val: '=ROUND(PMT(0.12/12, 12, -100000), 2)' },
+              { label: '=RANK', val: '=RANK(C2, C2:C6)' },
+              { label: '=IFERROR', val: '=IFERROR(C2/D2, 0)' },
+            ].map((fn) => (
+              <button
+                key={fn.label}
+                type="button"
+                onClick={() => handleCellChange(selectedCell, fn.val)}
+                className="rounded border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-1 font-mono text-[11px] text-[#107C41] hover:bg-[#ECFDF5]"
+              >
+                {fn.label}
+              </button>
+            ))}
+          </>
+        )}
+
+        {ribbonTab === 'Формулы и Данные' && (
+          <>
+            <button
+              type="button"
+              onClick={() => handleSortSelectedColumn('asc')}
+              className="inline-flex items-center gap-1 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
+            >
+              <ArrowDownAZ className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>А→Я</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSortSelectedColumn('desc')}
+              className="inline-flex items-center gap-1 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
+            >
+              <ArrowUpZA className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>Я→А</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleRemoveDuplicateRows}
+              className="inline-flex items-center gap-1 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
+            >
+              <CopyCheck className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>Удалить дубликаты</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFindBar((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1.5 font-medium ${
+                showFindBar ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <Search className="h-3.5 w-3.5" />
+              <span>Найти и заменить</span>
+            </button>
+            <div className="h-5 w-px bg-[#E2E5EC]" />
+            <div className="inline-flex items-center gap-1.5 rounded border border-[#CBD5E1] bg-white px-2 py-1">
+              <Filter className="h-3.5 w-3.5 text-[#64748B]" />
+              <input
+                type="text"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder="Фильтр строк..."
+                aria-label="Фильтр строк таблицы"
+                className="w-32 bg-transparent text-xs focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const parsed = parseCellRef(selectedCell);
+                if (!parsed) return;
+                const colL = colIndexToLetter(parsed.col);
+                handleCellChange(selectedCell, `=SUM(${colL}2:${colL}${Math.max(2, parsed.row - 1)})`);
+              }}
+              className="inline-flex items-center gap-1 rounded bg-[#ECFDF5] px-2.5 py-1.5 font-semibold text-[#107C41] hover:bg-[#D1FAE5]"
+            >
+              <Sigma className="h-3.5 w-3.5" />
+              <span>Автосумма</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFormulaLibrary(true)}
+              className="inline-flex items-center gap-1 rounded bg-[#107C41] px-2.5 py-1.5 font-semibold text-white hover:bg-[#0D6534]"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>Каталог ({EXCEL_FUNCTION_CATALOG.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowNamedRanges((v) => !v)}
+              aria-pressed={showNamedRanges}
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1.5 font-medium ${
+                showNamedRanges ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <Tag className="h-3.5 w-3.5" />
+              <span>Имена ({Object.keys(namedRanges).length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setConditionalFmt((v) => !v)}
+              aria-pressed={conditionalFmt}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                conditionalFmt ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Условн. цвет</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setHeatMapMode((v) => !v)}
+              aria-pressed={heatMapMode}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                heatMapMode ? 'bg-[#FEF3C7] text-[#B45309] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <Flame className="h-3.5 w-3.5" />
+              <span>Тепловая карта</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowDataBars((v) => !v)}
+              aria-pressed={showDataBars}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                showDataBars ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              <span>Гистограммы ячеек</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPivotModal(true)}
+              className="inline-flex items-center gap-1 rounded border border-[#107C41]/40 bg-[#ECFDF5] px-2.5 py-1.5 font-semibold text-[#107C41] hover:bg-[#D1FAE5]"
+            >
+              <Table2 className="h-3.5 w-3.5" />
+              <span>Сводная таблица</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setGoalTargetCell(selectedCell);
+                setGoalResult(null);
+                setShowGoalSeekModal(true);
+              }}
+              className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
+            >
+              <Crosshair className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>Подбор параметра</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNoteDraft(cellNotes[`${activeSheet.id}:${selectedCell}`] || '');
+                setShowNoteEditor((v) => !v);
+              }}
+              aria-pressed={showNoteEditor}
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1.5 font-medium ${
+                showNoteEditor ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              <span>Примечание</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportJson}
+              className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
+            >
+              <FileJson className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>JSON</span>
+            </button>
+          </>
+        )}
+
+        {ribbonTab === 'Вид' && (
+          <>
+            <button
+              type="button"
+              onClick={() => setFreezeHeader((v) => !v)}
+              aria-pressed={freezeHeader}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                freezeHeader ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>Закрепить шапку</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setFreezeFirstCol((v) => !v)}
+              aria-pressed={freezeFirstCol}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                freezeFirstCol ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>Закрепить столбец A</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowGridlines((v) => !v)}
+              aria-pressed={showGridlines}
+              className={`rounded px-2.5 py-1.5 font-medium ${
+                showGridlines ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              Линии сетки
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFormulasMode((v) => !v)}
+              aria-pressed={showFormulasMode}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                showFormulasMode ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              <span>Показать формулы (Ctrl+~)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowDataBars((v) => !v)}
+              aria-pressed={showDataBars}
+              className={`rounded px-2.5 py-1.5 font-medium ${
+                showDataBars ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              Гистограммы в ячейках
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowChart((v) => !v)}
+              className="rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
+            >
+              {showChart ? 'Скрыть диаграмму' : 'Показать диаграмму'}
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* Inline Named Ranges Manager Bar */}
+      {showNamedRanges && (
+        <div className="no-print flex flex-wrap items-center gap-2 border-b border-[#CBD5E1] bg-[#ECFDF5]/60 px-3 py-1.5 text-xs">
+          <span className="font-semibold text-[#107C41]">Имена диапазонов:</span>
+          {Object.entries(namedRanges).map(([name, range]) => (
+            <span
+              key={name}
+              className="inline-flex items-center gap-1 rounded border border-[#A7F3D0] bg-white px-2 py-0.5 font-mono text-[11px]"
+            >
+              <button
+                type="button"
+                onClick={() => handleCellChange(selectedCell, `=SUM(${name})`)}
+                title={`Вставить =SUM(${name}) в ${selectedCell}`}
+                className="font-semibold text-[#107C41] hover:underline"
+              >
+                {name}
+              </button>
+              <span className="text-[#64748B]">= {range}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setNamedRanges((prev) => {
+                    const next = { ...prev };
+                    delete next[name];
+                    return next;
+                  })
+                }
+                aria-label={`Удалить имя ${name}`}
+                className="text-[#94A3B8] hover:text-[#DC2626]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+          <input
+            type="text"
+            value={newRangeName}
+            onChange={(e) => setNewRangeName(e.target.value)}
+            placeholder="Имя (напр. Итог)"
+            className="w-28 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-xs"
+          />
+          <input
+            type="text"
+            value={newRangeRef}
+            onChange={(e) => setNewRangeRef(e.target.value)}
+            placeholder="C2:C6"
+            className="w-20 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 font-mono text-xs"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              if (!newRangeName.trim() || !newRangeRef.trim()) return;
+              setNamedRanges((prev) => ({
+                ...prev,
+                [newRangeName.trim()]: newRangeRef.trim().toUpperCase(),
+              }));
+              onNotify(`Создан именованный диапазон «${newRangeName.trim()}» = ${newRangeRef.trim().toUpperCase()}.`);
+              setNewRangeName('');
+              setNewRangeRef('');
+            }}
+            className="rounded bg-[#107C41] px-2 py-0.5 font-semibold text-white hover:bg-[#0D6534]"
+          >
+            Добавить
+          </button>
+        </div>
+      )}
+
+      {/* Inline Excel Find & Replace Bar */}
+      {showFindBar && (
+        <div className="no-print flex flex-wrap items-center gap-2 border-b border-[#CBD5E1] bg-[#ECFDF5]/60 px-3 py-1.5 text-xs">
+          <input
+            type="text"
+            value={findQuery}
+            onChange={(e) => setFindQuery(e.target.value)}
+            placeholder="Найти в ячейках..."
+            className="w-44 rounded border border-[#CBD5E1] bg-white px-2 py-1 text-xs"
+          />
+          <input
+            type="text"
+            value={replaceQuery}
+            onChange={(e) => setReplaceQuery(e.target.value)}
+            placeholder="Заменить на..."
+            className="w-44 rounded border border-[#CBD5E1] bg-white px-2 py-1 text-xs"
+          />
+          <button
+            type="button"
+            onClick={handleFindReplaceExcel}
+            className="rounded bg-[#107C41] px-2.5 py-1 font-semibold text-white hover:bg-[#0D6534]"
+          >
+            Заменить всё
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowFindBar(false);
+              setFindQuery('');
+            }}
+            aria-label="Закрыть поиск Excel"
+            className="ml-auto rounded p-1 text-[#525C6E] hover:bg-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Inline Cell Note Editor */}
+      {showNoteEditor && (
+        <div className="no-print flex flex-wrap items-center gap-2 border-b border-[#CBD5E1] bg-[#FFFBEB] px-3 py-1.5 text-xs">
+          <span className="font-semibold text-[#92400E]">Примечание для {selectedCell}:</span>
+          <input
+            type="text"
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.target.value)}
+            placeholder="Комментарий к ячейке..."
+            className="min-w-[220px] flex-1 rounded border border-[#F59E0B]/50 bg-white px-2 py-1 text-xs"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const key = `${activeSheet.id}:${selectedCell}`;
+              setCellNotes((prev) => {
+                const next = { ...prev };
+                if (noteDraft.trim()) next[key] = noteDraft.trim();
+                else delete next[key];
+                return next;
+              });
+              setShowNoteEditor(false);
+              onNotify(noteDraft.trim() ? `Примечание сохранено для ${selectedCell}.` : `Примечание удалено из ${selectedCell}.`);
+            }}
+            className="rounded bg-[#107C41] px-2.5 py-1 font-semibold text-white hover:bg-[#0D6534]"
+          >
+            Сохранить
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowNoteEditor(false)}
+            aria-label="Закрыть примечание"
+            className="rounded p-1 text-[#525C6E] hover:bg-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Formula Bar with Interactive fx Library Button & Live 200+ EN/RU Autocomplete */}
+      <div className="relative flex items-center gap-2 border-b border-[#D8DDE6] bg-[#F8FAFC] px-3 py-1.5 text-xs">
+        <span className="w-16 shrink-0 rounded border border-[#CBD5E1] bg-white px-2 py-1 text-center font-mono text-xs font-semibold text-[#107C41]">
+          {rangeAnchor && rangeAnchor !== selectedCell ? `${rangeAnchor}:${selectedCell}` : selectedCell}
+        </span>
+        <button
+          type="button"
+          onClick={() => setShowFormulaLibrary(true)}
+          title={`Открыть полный каталог формул (${EXCEL_FUNCTION_CATALOG.length} функций, EN + RU)`}
+          className="rounded border border-[#CBD5E1] bg-white px-2 py-1 font-mono italic font-bold text-[#107C41] hover:bg-[#ECFDF5]"
+        >
+          fx
+        </button>
+        <div className="relative flex-1">
+          <input
+            type="text"
+            value={rawFormula}
+            onChange={(e) => handleCellChange(selectedCell, e.target.value)}
+            placeholder="Значение или формула EN/RU (=SUM, =СУММ, =ВПР, =XLOOKUP, =ПЛТ, =IRR, =CONVERT...)"
+            aria-label="Строка формул Excel"
+            className="w-full rounded border border-[#CBD5E1] bg-white px-2.5 py-1 font-mono text-xs text-[#1E2430] focus:border-[#107C41] focus:outline-none"
+          />
+          {autocompleteSuggestions.length > 0 && (
+            <div className="absolute left-0 top-full z-30 mt-1 w-full max-w-md rounded-md border border-[#CBD5E1] bg-white shadow-lg">
+              {autocompleteSuggestions.map((fn) => (
+                <button
+                  key={fn.name}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleCellChange(selectedCell, fn.example);
+                  }}
+                  className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-xs hover:bg-[#ECFDF5]"
+                >
+                  <span className="font-mono font-semibold text-[#107C41]">{fn.signature}</span>
+                  <span className="truncate text-[11px] text-[#525C6E]">{fn.description}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {rawFormula.startsWith('=') && onAskAiAboutCell && (
+          <button
+            type="button"
+            onClick={() =>
+              onAskAiAboutCell(
+                `Объясни формулу в ячейке ${selectedCell}: ${rawFormula} (текущий результат: ${evaluateCellValue(selectedCell, grid, new Set(), namedRanges)}). Если есть ошибка или способ улучшить, предложи исправленную формулу.`
+              )
+            }
+            title="Объяснить или проверить формулу через ИИ Copilot"
+            className="inline-flex items-center gap-1 rounded border border-[#107C41]/40 bg-[#ECFDF5] px-2 py-1 text-[11px] font-semibold text-[#107C41] hover:bg-[#D1FAE5] shrink-0"
+          >
+            <Sparkles className="h-3 w-3" />
+            <span className="hidden sm:inline">ИИ-разбор</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setHighlightPrecedents((v) => !v)}
+          title="Подсветка влияющих ячеек формулы"
+          aria-pressed={highlightPrecedents}
+          className={`rounded px-2 py-1 text-[11px] font-medium shrink-0 ${
+            highlightPrecedents ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#64748B] hover:bg-[#E2E5EC]'
+          }`}
+        >
+          Связи
+        </button>
+        <button
+          type="button"
+          onClick={() => handleCellChange(selectedCell, '')}
+          title="Очистить ячейку"
+          aria-label="Очистить ячейку"
+          className="rounded p-1.5 text-[#64748B] hover:bg-[#E2E5EC]"
+        >
+          <Eraser className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Main Full-Bleed Spreadsheet Grid with Resizable Columns, Data Bars & Formula View */}
+      <div className="flex-1 overflow-auto bg-white pb-16 md:pb-0">
+        <table className="border-collapse text-xs" style={{ minWidth: '100%' }}>
+          <thead>
+            <tr className={`bg-[#F1F5F9] text-[#525C6E] ${freezeHeader ? 'sticky top-0 z-20' : ''}`}>
+              <th className="w-10 border border-[#CBD5E1] bg-[#E8ECF2] py-1.5 text-center font-mono text-[11px]">
+                #
+              </th>
+              {Array.from({ length: cols }).map((_, c) => (
+                <th
+                  key={c}
+                  style={{ width: colWidths[c] ? `${colWidths[c]}px` : undefined, minWidth: colWidths[c] || 125 }}
+                  className="relative border border-[#CBD5E1] py-1.5 text-center font-mono text-[11px] font-semibold select-none"
+                >
+                  {colIndexToLetter(c)}
+                  <span
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      startResizeColumn(c, e.clientX);
+                    }}
+                    onDoubleClick={() => setColWidths((prev) => ({ ...prev, [c]: 150 }))}
+                    title="Потяните для изменения ширины столбца"
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-[#107C41]/40"
+                  />
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {visibleRowIndices.map((r) => (
+              <tr key={r} className={r === 1 && freezeHeader ? 'sticky top-[29px] z-10 bg-[#F8FAFC]' : ''}>
+                <td className="border border-[#CBD5E1] bg-[#F8FAFC] py-1 text-center font-mono text-[11px] text-[#64748B] select-none">
+                  {r}
+                </td>
+                {Array.from({ length: cols }).map((_, c) => {
+                  const ref = `${colIndexToLetter(c)}${r}`;
+                  const isSelected = selectedCell === ref;
+                  const isInRange = selectedRangeSet.has(ref);
+                  const raw = grid[ref] ?? '';
+                  const computed = evaluateCellValue(ref, grid, new Set(), namedRanges);
+                  const style = sheetStyles[ref] || {};
+                  const displayVal =
+                    isSelected || (showFormulasMode && raw.startsWith('='))
+                      ? raw
+                      : formatNumberValue(computed, style.numFmt);
+                  const numVal = Number(computed);
+                  const isNumeric = computed !== '' && !computed.startsWith('#') && Number.isFinite(numVal);
+
+                  const isFindMatch =
+                    findQuery.trim().length > 0 &&
+                    (raw.toLowerCase().includes(findQuery.trim().toLowerCase()) ||
+                      computed.toLowerCase().includes(findQuery.trim().toLowerCase()));
+
+                  let condBg = style.bg;
+                  if (conditionalFmt && !condBg && r >= 2 && colIndexToLetter(c) === 'E' && isNumeric) {
+                    condBg = numVal < 0 ? '#FEE2E2' : numVal > 0 ? '#ECFDF5' : undefined;
+                  }
+                  const maxColVal = colMaxNumeric[c];
+                  if (heatMapMode && r >= 2 && isNumeric && maxColVal && !/^ИТОГО/i.test(evaluateCellValue(`A${r}`, grid, new Set(), namedRanges))) {
+                    const ratio = Math.min(1, Math.max(0, Math.abs(numVal) / maxColVal));
+                    condBg = ratio > 0.7 ? '#BBF7D0' : ratio > 0.35 ? '#FEF08A' : '#FFEDD5';
+                  }
+                  if (isFindMatch && !isSelected) {
+                    condBg = '#FEF08A';
+                  }
+
+                  const dataBarPct =
+                    showDataBars && r >= 2 && isNumeric && maxColVal && !/^ИТОГО/i.test(evaluateCellValue(`A${r}`, grid, new Set(), namedRanges))
+                      ? Math.min(100, Math.round((Math.abs(numVal) / maxColVal) * 100))
+                      : 0;
+
+                  const isPrecedent = precedentSet.has(ref) && !isSelected;
+                  const cellNote = cellNotes[`${activeSheet.id}:${ref}`];
+
+                  return (
+                    <td
+                      key={ref}
+                      title={cellNote ? `Примечание (${ref}): ${cellNote}` : undefined}
+                      onClick={(e) => {
+                        if (e.shiftKey) {
+                          setRangeAnchor((prev) => prev || selectedCell);
+                          setSelectedCell(ref);
+                        } else {
+                          setRangeAnchor(null);
+                          setSelectedCell(ref);
+                        }
+                      }}
+                      style={{ backgroundColor: isInRange && !isSelected ? '#EFF6FF' : condBg }}
+                      className={`relative p-0 transition-colors ${
+                        showGridlines ? 'border border-[#E2E5EC]' : 'border border-transparent'
+                      } ${isSelected ? 'ring-2 ring-inset ring-[#107C41] bg-white z-20' : ''} ${
+                        isPrecedent ? 'ring-1 ring-inset ring-[#2563EB] bg-[#EFF6FF]/60' : ''
+                      } ${
+                        freezeFirstCol && c === 0 ? 'sticky left-0 z-10 bg-white shadow-[1px_0_0_#CBD5E1]' : ''
+                      }`}
+                    >
+                      {cellNote && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute right-0 top-0 z-20 h-0 w-0 border-t-[7px] border-l-[7px] border-t-[#DC2626] border-l-transparent"
+                        />
+                      )}
+                      {dataBarPct > 0 && !isSelected && (
+                        <div
+                          aria-hidden="true"
+                          style={{ width: `${dataBarPct}%` }}
+                          className={`pointer-events-none absolute inset-y-0.5 left-0.5 rounded-xs ${
+                            numVal < 0 ? 'bg-[#FCA5A5]/40' : 'bg-[#6EE7B7]/40'
+                          }`}
+                        />
+                      )}
+                      <input
+                        type="text"
+                        value={displayVal}
+                        onFocus={() => setSelectedCell(ref)}
+                        onChange={(e) => handleCellChange(ref, e.target.value)}
+                        onKeyDown={(e) => handleCellKeyDown(e, r, c)}
+                        onPaste={(e) => handlePasteTsv(e, r, c)}
+                        aria-label={`Ячейка ${ref}`}
+                        style={{
+                          color: computed.startsWith('#') ? '#B91C1C' : style.color,
+                          fontWeight: style.bold ? 700 : undefined,
+                          fontStyle: style.italic ? 'italic' : undefined,
+                          textAlign: style.align || (isNumeric && !isSelected && !showFormulasMode ? 'right' : 'left'),
+                        }}
+                        className={`relative z-10 w-full bg-transparent px-2 py-1.5 text-xs focus:outline-none tabular-nums ${
+                          raw.startsWith('=') && !isSelected ? 'font-medium' : ''
+                        } ${showFormulasMode && raw.startsWith('=') ? 'font-mono text-[#185ABD]' : ''}`}
+                      />
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Collapsible Live 3-Mode SVG Chart */}
+      {showChart && (
+        <div className="border-t border-[#D8DDE6] bg-[#F8FAFC] p-4">
+          <ExcelLiveChartCard
+            sheetName={activeSheet.name}
+            data={chartData}
+            chartType={chartType}
+            onChangeChartType={setChartType}
+            formatValue={(val) => `${Number(val).toLocaleString('ru-RU')} ₽`}
+            onClose={() => setShowChart(false)}
+          />
+        </div>
+      )}
+
+      {/* Multi-Sheet Bottom Bar */}
+      <div className="no-print flex items-center gap-1 border-t border-[#D8DDE6] bg-[#F1F5F9] px-2 py-1 text-xs overflow-x-auto">
+        {sheets.map((sh) => {
+          const active = sh.id === activeSheet.id;
+          const isRenaming = renamingSheetId === sh.id;
+          return (
+            <div key={sh.id} className="inline-flex items-center shrink-0">
+              {isRenaming ? (
+                <input
+                  type="text"
+                  autoFocus
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onBlur={() => {
+                    if (renameDraft.trim()) {
+                      setSheets((prev) =>
+                        prev.map((item) =>
+                          item.id === sh.id ? { ...item, name: renameDraft.trim() } : item
+                        )
+                      );
+                    }
+                    setRenamingSheetId(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                    if (e.key === 'Escape') setRenamingSheetId(null);
+                  }}
+                  className="w-28 rounded border border-[#107C41] bg-white px-2 py-0.5 text-xs font-semibold"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveSheetId(sh.id)}
+                  onDoubleClick={() => {
+                    setRenamingSheetId(sh.id);
+                    setRenameDraft(sh.name);
+                  }}
+                  className={`rounded-t px-3 py-1 font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-white text-[#107C41] font-semibold border border-b-0 border-[#CBD5E1]'
+                      : 'text-[#475569] hover:bg-white/60'
+                  }`}
+                >
+                  {sh.name}
+                </button>
+              )}
+              {active && !isRenaming && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenamingSheetId(sh.id);
+                    setRenameDraft(sh.name);
+                  }}
+                  aria-label="Переименовать лист"
+                  className="ml-0.5 rounded p-1 text-[#64748B] hover:bg-white"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          );
+        })}
+
+        <button
+          type="button"
+          onClick={() => {
+            const id = `sheet-${Date.now()}`;
+            setSheets((prev) => [
+              ...prev,
+              { id, name: `Лист ${prev.length + 1}`, grid: { A1: 'Наименование', B1: 'Значение' } },
+            ]);
+            setActiveSheetId(id);
+          }}
+          className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#334155] hover:bg-white whitespace-nowrap shrink-0"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>Лист</span>
+        </button>
+
+        {sheets.length > 1 && (
+          <button
+            type="button"
+            onClick={() => {
+              const remaining = sheets.filter((s) => s.id !== activeSheet.id);
+              setSheets(remaining);
+              setActiveSheetId(remaining[0].id);
+            }}
+            className="ml-auto inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[#64748B] hover:bg-[#FEF2F2] hover:text-[#B91C1C] whitespace-nowrap shrink-0"
+          >
+            <Trash2 className="h-3 w-3" />
+            <span>Удалить лист</span>
+          </button>
+        )}
+      </div>
+
+      {/* MS Excel Bottom Status Bar with Live Range Aggregations */}
+      <div className="no-print hidden md:flex flex-wrap items-center justify-between gap-2 border-t border-[#D8DDE6] bg-[#F8FAFC] px-4 py-1.5 text-[11px] text-[#525C6E]">
+        <div className="flex items-center gap-3 font-mono tabular-nums">
+          <span>Листов: {sheets.length}</span>
+          <span>·</span>
+          <span>Сетка: {rows}×{cols}</span>
+          <span>·</span>
+          <span>{EXCEL_FUNCTION_CATALOG.length} формул</span>
+          {showFormulasMode && (
+            <>
+              <span>·</span>
+              <span className="font-semibold text-[#185ABD]">Режим аудита формул</span>
+            </>
+          )}
+        </div>
+        {rangeSummary && (
+          <div className="flex items-center gap-3 font-mono tabular-nums text-[#107C41] font-semibold">
+            <span>Сумма: {rangeSummary.sum.toLocaleString('ru-RU')}</span>
+            <span>Среднее: {Number(rangeSummary.avg.toFixed(2)).toLocaleString('ru-RU')}</span>
+            <span>Мин/Макс: {rangeSummary.min.toLocaleString('ru-RU')} / {rangeSummary.max.toLocaleString('ru-RU')}</span>
+            <span>Кол-во: {rangeSummary.count}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Interactive 130+ Excel Formula Library Modal */}
+      {showFormulaLibrary && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Каталог формул OmniExcel"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowFormulaLibrary(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setShowFormulaLibrary(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+        >
+          <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-[#CBD5E1] bg-white text-[#1E2430] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#ECFDF5] px-4 py-3">
+              <div className="flex items-center gap-2">
+                <BookOpen className="h-4 w-4 text-[#107C41]" />
+                <h2 className="text-sm font-bold text-[#107C41]">
+                  Библиотека формул OmniExcel ({EXCEL_FUNCTION_CATALOG.length} функций)
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFormulaLibrary(false)}
+                aria-label="Закрыть каталог формул"
+                className="rounded p-1 hover:bg-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="border-b border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2">
+              <input
+                type="text"
+                autoFocus
+                value={formulaSearch}
+                onChange={(e) => setFormulaSearch(e.target.value)}
+                placeholder="Поиск функции (например: XLOOKUP, IRR, FORECAST, NETWORKDAYS, CORREL)..."
+                className="w-full rounded border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs focus:border-[#107C41] focus:outline-none"
+              />
+              <div className="flex flex-wrap gap-1">
+                {(
+                  [
+                    'Все',
+                    'Математика',
+                    'Статистика',
+                    'Финансы',
+                    'Поиск и ссылки',
+                    'Логика',
+                    'Текст',
+                    'Дата и время',
+                    'Информация',
+                    'Инженерные',
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setFormulaCategory(cat)}
+                    className={`rounded px-2 py-1 text-[11px] font-medium ${
+                      formulaCategory === cat
+                        ? 'bg-[#107C41] text-white font-semibold'
+                        : 'border border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#ECFDF5]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-[#EEF1F5]">
+              {filteredFormulaCatalog.map((fn) => (
+                <div
+                  key={fn.name}
+                  className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs hover:bg-[#F8FAFC]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-bold text-[#107C41]">{fn.signature}</span>
+                      <span className="text-[11px] text-[#64748B]">· {fn.category}</span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[#475569]">{fn.description}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleCellChange(selectedCell, fn.example);
+                      setShowFormulaLibrary(false);
+                      onNotify(`Формула ${fn.name} вставлена в ячейку ${selectedCell}.`);
+                    }}
+                    className="rounded border border-[#107C41] bg-[#ECFDF5] px-2.5 py-1 text-[11px] font-semibold text-[#107C41] hover:bg-[#D1FAE5] shrink-0"
+                  >
+                    Вставить в {selectedCell}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Pivot Table Builder Modal */}
+      {showPivotModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Сводная таблица OmniExcel"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowPivotModal(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setShowPivotModal(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+        >
+          <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-[#CBD5E1] bg-white text-[#1E2430] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#ECFDF5] px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Table2 className="h-4 w-4 text-[#107C41]" />
+                <h2 className="text-sm font-bold text-[#107C41]">
+                  Конструктор сводной таблицы · {activeSheet.name}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPivotModal(false)}
+                aria-label="Закрыть сводную таблицу"
+                className="rounded p-1 hover:bg-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] p-4 sm:grid-cols-3 text-xs">
+              <label className="space-y-1">
+                <span className="font-semibold text-[#475569]">Строки (Группировка)</span>
+                <select
+                  value={pivotGroupCol}
+                  onChange={(e) => setPivotGroupCol(Number(e.target.value))}
+                  className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs"
+                >
+                  {sheetHeaders.map((h) => (
+                    <option key={h.col} value={h.col}>
+                      {colIndexToLetter(h.col)} — {h.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-[#475569]">Значения</span>
+                <select
+                  value={pivotValueCol}
+                  onChange={(e) => setPivotValueCol(Number(e.target.value))}
+                  className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs"
+                >
+                  {sheetHeaders.map((h) => (
+                    <option key={h.col} value={h.col}>
+                      {colIndexToLetter(h.col)} — {h.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-[#475569]">Агрегация</span>
+                <select
+                  value={pivotAgg}
+                  onChange={(e) => setPivotAgg(e.target.value as typeof pivotAgg)}
+                  className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs"
+                >
+                  <option value="SUM">Сумма (SUM)</option>
+                  <option value="AVERAGE">Среднее (AVERAGE)</option>
+                  <option value="COUNT">Количество (COUNT)</option>
+                  <option value="MIN">Минимум (MIN)</option>
+                  <option value="MAX">Максимум (MAX)</option>
+                </select>
+              </label>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4">
+              {pivotSummary.items.length === 0 ? (
+                <p className="text-xs text-[#64748B]">Нет данных для группировки в выбранных столбцах.</p>
+              ) : (
+                <table className="w-full border-collapse text-xs tabular-nums">
+                  <thead>
+                    <tr className="border-b border-[#CBD5E1] bg-[#F1F5F9] text-left">
+                      <th className="px-3 py-2 font-semibold">{sheetHeaders[pivotGroupCol]?.label}</th>
+                      <th className="px-3 py-2 text-right font-semibold">Строк</th>
+                      <th className="px-3 py-2 text-right font-semibold">
+                        {pivotAgg} ({sheetHeaders[pivotValueCol]?.label})
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EEF1F5]">
+                    {pivotSummary.items.map((row) => (
+                      <tr key={row.group} className="hover:bg-[#F8FAFC]">
+                        <td className="px-3 py-2 font-medium">{row.group}</td>
+                        <td className="px-3 py-2 text-right text-[#64748B]">{row.count}</td>
+                        <td className="px-3 py-2 text-right font-mono font-semibold text-[#107C41]">
+                          {row.value.toLocaleString('ru-RU')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-t-2 border-[#CBD5E1] bg-[#ECFDF5] font-bold">
+                      <td className="px-3 py-2">Общий итог</td>
+                      <td className="px-3 py-2 text-right">
+                        {pivotSummary.items.reduce((a, b) => a + b.count, 0)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-[#107C41]">
+                        {pivotSummary.grandTotal.toLocaleString('ru-RU')}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowPivotModal(false)}
+                className="rounded border border-[#CBD5E1] bg-white px-3 py-1.5 font-medium text-[#334155] hover:bg-[#F1F5F9]"
+              >
+                Закрыть
+              </button>
+              <button
+                type="button"
+                onClick={handleInsertPivotSheet}
+                disabled={pivotSummary.items.length === 0}
+                className="rounded bg-[#107C41] px-3 py-1.5 font-semibold text-white hover:bg-[#0D6534] disabled:opacity-40"
+              >
+                Создать лист со сводной
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Goal Seek (What-If Analysis) Modal */}
+      {showGoalSeekModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Подбор параметра (Goal Seek)"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowGoalSeekModal(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setShowGoalSeekModal(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+        >
+          <div className="w-full max-w-md overflow-hidden rounded-lg border border-[#CBD5E1] bg-white text-[#1E2430] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#ECFDF5] px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Crosshair className="h-4 w-4 text-[#107C41]" />
+                <h2 className="text-sm font-bold text-[#107C41]">Подбор параметра (Goal Seek)</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGoalSeekModal(false)}
+                aria-label="Закрыть подбор параметра"
+                className="rounded p-1 hover:bg-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3 p-4 text-xs">
+              <p className="text-[#475569]">
+                Находит точное значение изменяемой ячейки, чтобы формула в целевой ячейке достигла нужного результата.
+              </p>
+              <div className="grid grid-cols-3 gap-2">
+                <label className="space-y-1">
+                  <span className="font-semibold text-[#334155]">Целевая ячейка</span>
+                  <input
+                    type="text"
+                    value={goalTargetCell}
+                    onChange={(e) => setGoalTargetCell(e.target.value.toUpperCase())}
+                    className="w-full rounded border border-[#CBD5E1] px-2 py-1.5 font-mono text-xs"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-[#334155]">Целевое знач.</span>
+                  <input
+                    type="number"
+                    value={goalTargetVal}
+                    onChange={(e) => setGoalTargetVal(e.target.value)}
+                    className="w-full rounded border border-[#CBD5E1] px-2 py-1.5 font-mono text-xs"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-[#334155]">Изменяя ячейку</span>
+                  <input
+                    type="text"
+                    value={goalChangingCell}
+                    onChange={(e) => setGoalChangingCell(e.target.value.toUpperCase())}
+                    className="w-full rounded border border-[#CBD5E1] px-2 py-1.5 font-mono text-xs"
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetNum = Number(goalTargetVal.replace(',', '.'));
+                  if (!Number.isFinite(targetNum)) return;
+                  const res = solveGoalSeek(grid, goalTargetCell, targetNum, goalChangingCell, namedRanges);
+                  setGoalResult(res);
+                }}
+                className="w-full rounded bg-[#107C41] px-3 py-2 font-semibold text-white hover:bg-[#0D6534]"
+              >
+                Найти решение
+              </button>
+              {goalResult && (
+                <div className="rounded border border-[#CBD5E1] bg-[#F8FAFC] p-3 space-y-1">
+                  <div className="font-semibold text-[#1E2430]">
+                    {goalResult.converged ? 'Решение найдено' : 'Приближённое решение'} (итераций: {goalResult.iterations})
+                  </div>
+                  <div className="font-mono text-[#107C41]">
+                    {goalChangingCell} = <strong>{goalResult.solutionValue}</strong> → {goalTargetCell} ≈{' '}
+                    <strong>{goalResult.achievedTarget}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleCellChange(goalChangingCell, String(goalResult.solutionValue));
+                      setShowGoalSeekModal(false);
+                      onNotify(`Подбор параметра применён: ${goalChangingCell} = ${goalResult.solutionValue}.`);
+                    }}
+                    className="mt-2 rounded border border-[#107C41] bg-[#ECFDF5] px-3 py-1 font-semibold text-[#107C41] hover:bg-[#D1FAE5]"
+                  >
+                    Применить значение в таблицу
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

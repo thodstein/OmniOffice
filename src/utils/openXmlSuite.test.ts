@@ -1,0 +1,415 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildPptxBlob,
+  buildXlsxBlob,
+  parseCsvToGrid,
+  parsePptxBuffer,
+  parseXlsxBuffer,
+  type ExcelSheetData,
+} from './openXmlCodecs';
+import { evaluateCellValue } from './formulaEngine';
+import { BUILTIN_MACROS, runExcelMacro, runWordMacro } from './macroEngine';
+import { OFFICE_TEMPLATES, resolveLiveWordFormulas } from './wordFormulaBridge';
+import {
+  buildSlidesHtmlHandout,
+  buildWordTocMarkdown,
+  computeWordReadability,
+  extractWordHeadings,
+} from './wordAnalytics';
+
+test('buildXlsxBlob and parseXlsxBuffer perform full round-trip preserving formulas and values', async () => {
+  const sheets: ExcelSheetData[] = [
+    {
+      id: 's1',
+      name: 'Смета',
+      grid: {
+        A1: 'Задача',
+        B1: 'Дни',
+        A2: 'Word',
+        B2: '5',
+        A3: 'Excel',
+        B3: '7',
+        A4: 'Итого',
+        B4: '=SUM(B2:B3)',
+      },
+    },
+    {
+      id: 's2',
+      name: 'Платформы',
+      grid: { A1: 'Windows', B1: 'Android' },
+    },
+  ];
+
+  const blob = await buildXlsxBlob(sheets);
+  const parsed = await parseXlsxBuffer(await blob.arrayBuffer());
+
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].name, 'Смета');
+  assert.equal(parsed[0].grid.A2, 'Word');
+  assert.equal(parsed[0].grid.B2, '5');
+  assert.equal(parsed[0].grid.B4, '=SUM(B2:B3)');
+  assert.equal(parsed[1].name, 'Платформы');
+  assert.equal(parsed[1].grid.B1, 'Android');
+});
+
+test('buildPptxBlob and parsePptxBuffer perform full round-trip preserving slides', async () => {
+  const slides = [
+    {
+      id: 'sl1',
+      title: 'OmniOffice Windows + Android',
+      subtitle: 'Без зависимости от Google',
+      body: 'Строка 1\nСтрока 2',
+    },
+    {
+      id: 'sl2',
+      title: 'Архитектура',
+      subtitle: 'Local-First',
+      body: 'OpenXML экспорт',
+    },
+  ];
+
+  const blob = await buildPptxBlob(slides);
+  const parsed = await parsePptxBuffer(await blob.arrayBuffer());
+
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].title, 'OmniOffice Windows + Android');
+  assert.equal(parsed[0].subtitle, 'Без зависимости от Google');
+  assert.ok(parsed[0].body.includes('Строка 2'));
+  assert.equal(parsed[1].title, 'Архитектура');
+});
+
+test('parseCsvToGrid handles semicolon and quoted values cleanly', () => {
+  const grid = parseCsvToGrid('Имя;Оценка\n"Модуль;Word";6\nExcel;8');
+  assert.equal(grid.A1, 'Имя');
+  assert.equal(grid.A2, 'Модуль;Word');
+  assert.equal(grid.B3, '8');
+});
+
+test('macroEngine transforms Word text and Excel grid accurately across all 8 macros', () => {
+  assert.equal(BUILTIN_MACROS.length, 8);
+
+  const cleaned = runWordMacro('word-clean-spacing', 'Привет   мир\n\n\n\nКонец  ');
+  assert.equal(cleaned, 'Привет мир\n\nКонец');
+
+  const numbered = runWordMacro('word-auto-number', '# Введение\nТекст\n## Детали');
+  assert.ok(numbered.includes('# 1. Введение'));
+  assert.ok(numbered.includes('## 2. Детали'));
+
+  const smartQuoted = runWordMacro('word-smart-quotes', 'Проект "OmniOffice" без "Google"');
+  assert.equal(smartQuoted, 'Проект «OmniOffice» без «Google»');
+
+  const extracted = runWordMacro('word-extract-tasks', 'План:\n- [ ] Собрать APK\n2. Проверить Windows');
+  assert.ok(extracted.includes('## Сводка задач (2)'));
+  assert.ok(extracted.includes('- [ ] Собрать APK'));
+
+  const grid = { A2: 'word ядро', C2: '5', A3: 'excel ядро', C3: '15' };
+  const sorted = runExcelMacro('excel-sort-col-c-desc', grid, 3);
+  assert.equal(sorted.A2, 'excel ядро');
+  assert.equal(sorted.C2, '15');
+
+  const bumped = runExcelMacro('excel-add-10-percent', { C2: '10' }, 3);
+  assert.equal(bumped.C2, '11');
+
+  const caps = runExcelMacro('excel-normalize-caps', grid, 3);
+  assert.equal(caps.A2, 'Word ядро');
+  assert.equal(caps.A3, 'Excel ядро');
+
+  const shares = runExcelMacro('excel-fill-share', grid, 4);
+  assert.equal(shares.D1, 'Доля %');
+  assert.equal(shares.D2, '25%');
+  assert.equal(shares.D3, '75%');
+});
+
+test('formulaEngine supports all 12 newly added Excel functions', () => {
+  const grid: Record<string, string> = {
+    A1: 'omni',
+    A2: 'OFFICE',
+    B1: '3.14159',
+    B2: '-9',
+    C1: '2',
+    C2: '4',
+    C3: '10',
+    C4: '12',
+    D1: '=ROUND(B1, 2)',
+    D2: '=ABS(B2)',
+    D3: '=SQRT(C2)',
+    D4: '=MEDIAN(C1:C4)',
+    D5: '=PRODUCT(C1:C3)',
+    D6: '=COUNTA(A1:A2)',
+    D7: '=COUNTIF(C1:C4, ">5")',
+    D8: '=SUMIF(C1:C4, ">=10")',
+    D9: '=CONCAT(A1, "-", A2)',
+    D10: '=LEN(A1)',
+    D11: '=UPPER(A1)',
+    D12: '=LOWER(A2)',
+  };
+
+  assert.equal(evaluateCellValue('D1', grid), '3.14');
+  assert.equal(evaluateCellValue('D2', grid), '9');
+  assert.equal(evaluateCellValue('D3', grid), '2');
+  assert.equal(evaluateCellValue('D4', grid), '7');
+  assert.equal(evaluateCellValue('D5', grid), '80');
+  assert.equal(evaluateCellValue('D6', grid), '2');
+  assert.equal(evaluateCellValue('D7', grid), '2');
+  assert.equal(evaluateCellValue('D8', grid), '22');
+  assert.equal(evaluateCellValue('D9', grid), 'omni-OFFICE');
+  assert.equal(evaluateCellValue('D10', grid), '4');
+  assert.equal(evaluateCellValue('D11', grid), 'OMNI');
+  assert.equal(evaluateCellValue('D12', grid), 'office');
+});
+
+test('wordAnalytics extracts outline, builds TOC, computes readability, and builds HTML handout', () => {
+  const doc = '# Главный заголовок\nПервый абзац. Второе предложение!\n## Подтема\nТекст подтемы.';
+  const headings = extractWordHeadings(doc);
+  assert.equal(headings.length, 2);
+  assert.equal(headings[0].level, 1);
+  assert.equal(headings[1].text, 'Подтема');
+
+  const toc = buildWordTocMarkdown(doc);
+  assert.ok(toc.includes('## Оглавление'));
+  assert.ok(toc.includes('1. Главный заголовок'));
+  assert.ok(toc.includes('  2. Подтема'));
+
+  const stats = computeWordReadability(doc);
+  assert.ok(stats.words >= 8);
+  assert.ok(stats.sentences >= 2);
+  assert.equal(stats.readingMinutes, 1);
+
+  const html = buildSlidesHtmlHandout('Тестовая презентация', [
+    { id: '1', title: 'Титул', subtitle: 'Подзаголовок', body: 'Строка 1', notes: 'Сказать важное' },
+  ]);
+  assert.ok(html.includes('<!doctype html>'));
+  assert.ok(html.includes('Титул'));
+  assert.ok(html.includes('Сказать важное'));
+});
+
+test('resolveLiveWordFormulas evaluates {{Excel!C7}} and {{=AVERAGE(...)}} tokens live', () => {
+  const grid = { C2: '10', C3: '20', C7: '=SUM(C2:C3)' };
+  const resolved = resolveLiveWordFormulas(
+    'Итого: {{Excel!C7}} дн., среднее: {{=AVERAGE(C2:C3)}} дн.',
+    grid
+  );
+  assert.equal(resolved, 'Итого: 30 дн., среднее: 15 дн.');
+  assert.ok(OFFICE_TEMPLATES.length >= 4);
+});
+
+test('formulaEngine supports VLOOKUP, IFERROR, AVERAGEIF, STDEV, math and text functions', () => {
+  const grid: Record<string, string> = {
+    A1: 'Word',
+    B1: '100',
+    A2: 'Excel',
+    B2: '250',
+    A3: 'Slides',
+    B3: '150',
+    C1: '=VLOOKUP("Excel", A1:B3, 2, FALSE)',
+    C2: '=IFERROR(10/0, "Деление на 0")',
+    C3: '=AVERAGEIF(B1:B3, ">=150")',
+    C4: '=POWER(2, 5)',
+    C5: '=MOD(17, 5)',
+    C6: '=FLOOR(4.9)',
+    C7: '=CEILING(4.1)',
+    C8: '=INT(7.8)',
+    C9: '=LEFT("OmniOffice", 4)',
+    C10: '=RIGHT("OmniOffice", 6)',
+    C11: '=MID("OmniOffice", 5, 6)',
+    C12: '=PROPER("привет мир")',
+    C13: '=TRIM("   rust   tauri   ")',
+    C14: '=ROUND(STDEV(B1:B3), 2)',
+    C15: '=TODAY()',
+  };
+
+  assert.equal(evaluateCellValue('C1', grid), '250');
+  assert.equal(evaluateCellValue('C2', grid), 'Деление на 0');
+  assert.equal(evaluateCellValue('C3', grid), '200');
+  assert.equal(evaluateCellValue('C4', grid), '32');
+  assert.equal(evaluateCellValue('C5', grid), '2');
+  assert.equal(evaluateCellValue('C6', grid), '4');
+  assert.equal(evaluateCellValue('C7', grid), '5');
+  assert.equal(evaluateCellValue('C8', grid), '7');
+  assert.equal(evaluateCellValue('C9', grid), 'Omni');
+  assert.equal(evaluateCellValue('C10', grid), 'Office');
+  assert.equal(evaluateCellValue('C11', grid), 'Office');
+  assert.equal(evaluateCellValue('C12', grid), 'Привет Мир');
+  assert.equal(evaluateCellValue('C13', grid), 'rust tauri');
+  assert.equal(evaluateCellValue('C14', grid), '76.38');
+  assert.match(evaluateCellValue('C15', grid), /^\d{2}\.\d{2}\.\d{4}$/);
+});
+
+test('formulaEngine supports 50+ pro functions (XLOOKUP, INDEX/MATCH, SUMIFS, COUNTIFS, PMT, FV, NPV, RANK, LOGIC, TEXTJOIN)', () => {
+  const grid: Record<string, string> = {
+    A1: 'Сервер',
+    B1: 'IT',
+    C1: '100',
+    A2: 'Rust Core',
+    B2: 'IT',
+    C2: '300',
+    A3: 'Дизайн',
+    B3: 'UX',
+    C3: '200',
+    D1: '=XLOOKUP("Дизайн", A1:A3, C1:C3, "Нет")',
+    D2: '=XLOOKUP("Отсутствует", A1:A3, C1:C3, "Нет")',
+    D3: '=INDEX(A1:C3, 2, 3)',
+    D4: '=MATCH("Rust Core", A1:A3, 0)',
+    D5: '=SUMIFS(C1:C3, B1:B3, "IT", C1:C3, ">150")',
+    D6: '=COUNTIFS(B1:B3, "IT", C1:C3, ">=100")',
+    D7: '=IF(AND(C2>200, C1=100), "OK", "NO")',
+    D8: '=OR(C1>500, C3=200)',
+    D9: '=NOT(C1>500)',
+    D10: '=ROUND(PMT(0.12/12, 12, -12000), 2)',
+    D11: '=ROUND(FV(0.1, 2, -1000), 2)',
+    D12: '=ROUND(NPV(0.1, C1:C3), 2)',
+    D13: '=RANK(200, C1:C3)',
+    D14: '=LARGE(C1:C3, 2)',
+    D15: '=SMALL(C1:C3, 1)',
+    D16: '=TEXTJOIN(" / ", TRUE, A1:A3)',
+    D17: '=SUBSTITUTE(A2, "Core", "Engine")',
+    D18: '=FIND("Core", A2)',
+  };
+
+  assert.equal(evaluateCellValue('D1', grid), '200');
+  assert.equal(evaluateCellValue('D2', grid), 'Нет');
+  assert.equal(evaluateCellValue('D3', grid), '300');
+  assert.equal(evaluateCellValue('D4', grid), '2');
+  assert.equal(evaluateCellValue('D5', grid), '300');
+  assert.equal(evaluateCellValue('D6', grid), '2');
+  assert.equal(evaluateCellValue('D7', grid), 'OK');
+  assert.equal(evaluateCellValue('D8', grid), 'TRUE');
+  assert.equal(evaluateCellValue('D9', grid), 'TRUE');
+  assert.equal(evaluateCellValue('D10', grid), '1066.19');
+  assert.equal(evaluateCellValue('D11', grid), '2100');
+  assert.equal(evaluateCellValue('D12', grid), '489.11');
+  assert.equal(evaluateCellValue('D13', grid), '2');
+  assert.equal(evaluateCellValue('D14', grid), '200');
+  assert.equal(evaluateCellValue('D15', grid), '100');
+  assert.equal(evaluateCellValue('D16', grid), 'Сервер / Rust Core / Дизайн');
+  assert.equal(evaluateCellValue('D17', grid), 'Rust Engine');
+  assert.equal(evaluateCellValue('D18', grid), '6');
+});
+
+test('formulaEngine supports 130+ pro functions (Math/Trig, Stats, Finance, Lookup, Date, Info) and Named Ranges', async () => {
+  const { EXCEL_FUNCTION_CATALOG } = await import('./formulaEngine');
+  assert.ok(EXCEL_FUNCTION_CATALOG.length >= 130, `Expected >=130 formulas, got ${EXCEL_FUNCTION_CATALOG.length}`);
+
+  const grid: Record<string, string> = {
+    A1: '10',
+    A2: '20',
+    A3: '30',
+    A4: '40',
+    B1: '2',
+    B2: '4',
+    B3: '6',
+    B4: '8',
+    C1: '-1000',
+    C2: '400',
+    C3: '400',
+    C4: '400',
+    D1: '=SUMPRODUCT(A1:A4, B1:B4)',
+    D2: '=ROUND(SIN(RADIANS(30)), 2)',
+    D3: '=FACT(5)',
+    D4: '=COMBIN(8, 2)',
+    D5: '=GCD(24, 36)',
+    D6: '=LCM(12, 18)',
+    D7: '=ROUND(CORREL(A1:A4, B1:B4), 4)',
+    D8: '=FORECAST(50, B1:B4, A1:A4)',
+    D9: '=ROUND(IRR(C1:C4), 3)',
+    D10: '=SLN(100000, 10000, 5)',
+    D11: '=IFS(A4>35, "Топ", A4>15, "Средний", TRUE, "Низкий")',
+    D12: '=SWITCH("QA", "UX", "Дизайн", "QA", "Тесты", "Прочее")',
+    D13: '=CHOOSE(2, "Раз", "Два", "Три")',
+    D14: '=REPT("★", 3)',
+    D15: '=REPLACE("OmniOffice", 1, 4, "Top")',
+    D16: '=DAYS("2026-12-31", "2026-12-01")',
+    D17: '=NETWORKDAYS("2026-12-01", "2026-12-07")',
+    D18: '=ISNUMBER(A1)',
+    D19: '=ISBLANK(Z99)',
+    D20: '=SUM(Бюджет) + $A$1',
+    D21: '=PERCENTILE(A1:A4, 0.5)',
+    D22: '=ROWS(A1:B4)',
+    D23: '=COLUMNS(A1:B4)',
+    D24: '=TEXT(0.255, "0.0%")',
+  };
+  const named = { Бюджет: 'A1:A4' };
+
+  assert.equal(evaluateCellValue('D1', grid, new Set(), named), '600');
+  assert.equal(evaluateCellValue('D2', grid, new Set(), named), '0.5');
+  assert.equal(evaluateCellValue('D3', grid, new Set(), named), '120');
+  assert.equal(evaluateCellValue('D4', grid, new Set(), named), '28');
+  assert.equal(evaluateCellValue('D5', grid, new Set(), named), '12');
+  assert.equal(evaluateCellValue('D6', grid, new Set(), named), '36');
+  assert.equal(evaluateCellValue('D7', grid, new Set(), named), '1');
+  assert.equal(evaluateCellValue('D8', grid, new Set(), named), '10');
+  assert.equal(evaluateCellValue('D9', grid, new Set(), named), '0.097');
+  assert.equal(evaluateCellValue('D10', grid, new Set(), named), '18000');
+  assert.equal(evaluateCellValue('D11', grid, new Set(), named), 'Топ');
+  assert.equal(evaluateCellValue('D12', grid, new Set(), named), 'Тесты');
+  assert.equal(evaluateCellValue('D13', grid, new Set(), named), 'Два');
+  assert.equal(evaluateCellValue('D14', grid, new Set(), named), '★★★');
+  assert.equal(evaluateCellValue('D15', grid, new Set(), named), 'TopOffice');
+  assert.equal(evaluateCellValue('D16', grid, new Set(), named), '30');
+  assert.equal(evaluateCellValue('D17', grid, new Set(), named), '5');
+  assert.equal(evaluateCellValue('D18', grid, new Set(), named), 'TRUE');
+  assert.equal(evaluateCellValue('D19', grid, new Set(), named), 'TRUE');
+  assert.equal(evaluateCellValue('D20', grid, new Set(), named), '110');
+  assert.equal(evaluateCellValue('D21', grid, new Set(), named), '25');
+  assert.equal(evaluateCellValue('D22', grid, new Set(), named), '4');
+  assert.equal(evaluateCellValue('D23', grid, new Set(), named), '2');
+  assert.equal(evaluateCellValue('D24', grid, new Set(), named), '25.5%');
+});
+
+test('formulaEngine supports 200+ functions, Russian Excel aliases, precedent auditing, and Goal Seek', async () => {
+  const { EXCEL_FUNCTION_CATALOG, extractPrecedentRefs, solveGoalSeek } = await import('./formulaEngine');
+  assert.ok(EXCEL_FUNCTION_CATALOG.length >= 200, `Expected >=200 formulas, got ${EXCEL_FUNCTION_CATALOG.length}`);
+
+  const grid: Record<string, string> = {
+    A1: '10',
+    A2: '20',
+    A3: '30',
+    B1: '=СУММ(A1:A3)',
+    B2: '=ЕСЛИ(B1>50; "Премия"; "Норма")',
+    B3: '=РИМСКОЕ(2026)',
+    B4: '=АРАБСКОЕ("MMXXVI")',
+    B5: '=DEC2HEX(255)',
+    B6: '=HEX2DEC("FF")',
+    B7: '=ROUND(CONVERT(100, "km", "mi"), 2)',
+    B8: '=TEXTBEFORE("user@omnioffice.ru", "@")',
+    B9: '=TEXTAFTER("user@omnioffice.ru", "@")',
+    B10: '=ROUND(RRI(3, 100000, 133100), 4)',
+    B11: '=SYD(100000, 10000, 5, 1)',
+    B12: '=STANDARDIZE(85, 70, 10)',
+    B13: '=ROUND(NORMDIST(1.96, 0, 1, TRUE), 3)',
+    B14: '=TIME(14, 30, 5)',
+    B15: '=HOUR("14:30:05")',
+    B16: '=BITAND(13, 10)',
+    B17: '=DELTA(5, 5)',
+    B18: '=TYPE(A1)',
+    C1: '1000',
+    C2: '=C1 * 2 + 500',
+  };
+
+  assert.equal(evaluateCellValue('B1', grid), '60');
+  assert.equal(evaluateCellValue('B2', grid), 'Премия');
+  assert.equal(evaluateCellValue('B3', grid), 'MMXXVI');
+  assert.equal(evaluateCellValue('B4', grid), '2026');
+  assert.equal(evaluateCellValue('B5', grid), 'FF');
+  assert.equal(evaluateCellValue('B6', grid), '255');
+  assert.equal(evaluateCellValue('B7', grid), '62.14');
+  assert.equal(evaluateCellValue('B8', grid), 'user');
+  assert.equal(evaluateCellValue('B9', grid), 'omnioffice.ru');
+  assert.equal(evaluateCellValue('B10', grid), '0.1');
+  assert.equal(evaluateCellValue('B11', grid), '30000');
+  assert.equal(evaluateCellValue('B12', grid), '1.5');
+  assert.equal(evaluateCellValue('B13', grid), '0.975');
+  assert.equal(evaluateCellValue('B14', grid), '14:30:05');
+  assert.equal(evaluateCellValue('B15', grid), '14');
+  assert.equal(evaluateCellValue('B16', grid), '8');
+  assert.equal(evaluateCellValue('B17', grid), '1');
+  assert.equal(evaluateCellValue('B18', grid), '1');
+
+  const precedents = extractPrecedentRefs('=СУММ(A1:A3) + C1');
+  assert.deepEqual(precedents, ['A1', 'A2', 'A3', 'C1']);
+
+  const gs = solveGoalSeek(grid, 'C2', 3500, 'C1');
+  assert.equal(gs.converged, true);
+  assert.ok(Math.abs(gs.solutionValue - 1500) < 0.01);
+});

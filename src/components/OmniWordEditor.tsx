@@ -1,0 +1,2132 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { EditorContent, useEditor } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import TextAlign from '@tiptap/extension-text-align';
+import { Color, TextStyle } from '@tiptap/extension-text-style';
+import Highlight from '@tiptap/extension-highlight';
+import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
+import TaskList from '@tiptap/extension-task-list';
+import TaskItem from '@tiptap/extension-task-item';
+import Image from '@tiptap/extension-image';
+import Placeholder from '@tiptap/extension-placeholder';
+import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
+  Bold,
+  Braces,
+  Calendar,
+  CheckSquare,
+  Columns,
+  Download,
+  Eraser,
+  Eye,
+  FileCode2,
+  FileDown,
+  FilePlus2,
+  FileSignature,
+  Heading1,
+  Heading2,
+  Heading3,
+  Highlighter,
+  History,
+  ImagePlus,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
+  ListTree,
+  Maximize2,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Minus,
+  Printer,
+  Quote,
+  Redo2,
+  RotateCcw,
+  Rows,
+  Ruler,
+  Scissors,
+  Search,
+  Sparkles,
+  Stamp,
+  Strikethrough,
+  Table as TableIcon,
+  Trash2,
+  Underline as UnderlineIcon,
+  Undo2,
+  Upload,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { isNativeTauriRuntime, saveNativeDocument } from '../services/nativeBridge';
+import { buildRichDocxBlob, parseDocxToRichHtml, plainTextToRichHtml } from '../utils/richDocxCodec';
+import { computeLineDiff } from '../utils/versionDiff';
+import { computeWordReadability } from '../utils/wordAnalytics';
+
+export interface WordCommentItem {
+  id: string;
+  author: string;
+  text: string;
+  createdAt: string;
+  resolved: boolean;
+}
+
+export interface WordSnapshotItem {
+  id: string;
+  label: string;
+  createdAt: string;
+  html: string;
+  plainText: string;
+}
+
+export interface WordDocumentState {
+  title: string;
+  html: string;
+  plainText: string;
+  comments?: WordCommentItem[];
+  headerText?: string;
+  footerText?: string;
+  watermarkText?: string;
+}
+
+interface OmniWordEditorProps {
+  initialTitle?: string;
+  initialHtml?: string;
+  incomingDoc?: { id: string; title: string; content: string } | null;
+  onConsumeIncoming?: () => void;
+  incomingAppendHtml?: { id: string; html: string } | null;
+  onConsumeAppendHtml?: () => void;
+  onAskAiAboutSelection?: (prompt: string) => void;
+  darkChrome?: boolean;
+  onChangeState: (state: WordDocumentState) => void;
+  onNotify: (msg: string) => void;
+}
+
+type WordRibbonTab = 'Файл' | 'Главная' | 'Вставка' | 'Макет' | 'Рецензирование' | 'Вид';
+
+interface OutlineHeading {
+  level: 1 | 2 | 3;
+  text: string;
+  index: number;
+}
+
+const DEFAULT_WORD_HTML = `<h1>Квартальный план и спецификация OmniOffice</h1>
+<p><strong>OmniOffice</strong> — локальный офисный пакет для <strong>Windows</strong> и <strong>Android</strong> на нативном ядре <strong>Rust + Tauri v2</strong>. Документы сохраняются на устройстве с полной поддержкой форматирования, таблиц и экспорта в открытый формат <code>.docx</code>.</p>
+<h2>1. Ключевые параметры рабочего пакета</h2>
+<table>
+  <tbody>
+    <tr>
+      <th>Модуль</th>
+      <th>Возможности</th>
+      <th>Формат</th>
+      <th>Платформы</th>
+    </tr>
+    <tr>
+      <td><strong>OmniWord</strong></td>
+      <td>WYSIWYG-редактор, таблицы, списки, изображения, навигация</td>
+      <td>.docx / .html / PDF</td>
+      <td>Windows + Android</td>
+    </tr>
+    <tr>
+      <td><strong>OmniExcel</strong></td>
+      <td>209 формул (EN + RU), сводные таблицы, подбор параметра, 3 вида графиков</td>
+      <td>.xlsx / .csv / .json</td>
+      <td>Windows + Android</td>
+    </tr>
+    <tr>
+      <td><strong>OmniSlides</strong></td>
+      <td>6 тем оформления, 6 макетов (вкл. диаграммы и таймлайн), ИИ-генератор презентаций</td>
+      <td>.pptx / .html</td>
+      <td>Windows + Android</td>
+    </tr>
+  </tbody>
+</table>
+<h2>2. Контрольный список задач</h2>
+<ul data-type="taskList">
+  <li data-type="taskItem" data-checked="true"><p>Настроить локальное хранение документов без зависимости от Google-сервисов</p></li>
+  <li data-type="taskItem" data-checked="true"><p>Проверить экспорт таблиц и стилей в стандартный Microsoft Word (.docx)</p></li>
+  <li data-type="taskItem" data-checked="false"><p>Собрать установочные файлы Windows (.exe) и Android (.apk) через Rust</p></li>
+</ul>
+<blockquote><p>Совет: кликните в любой абзац или ячейку таблицы выше, чтобы редактировать текст напрямую, как в настольном Microsoft Word.</p></blockquote>`;
+
+const WORD_TEMPLATES: Array<{ id: string; label: string; title: string; html: string }> = [
+  {
+    id: 'blank',
+    label: 'Пустой лист',
+    title: 'Новый_документ.docx',
+    html: '<p></p>',
+  },
+  {
+    id: 'contract',
+    label: 'Договор',
+    title: 'Договор_услуг.docx',
+    html: `<h1>ДОГОВОР ОКАЗАНИЯ УСЛУГ № ___</h1>
+<p><em>г. Москва · ${new Date().toLocaleDateString('ru-RU')}</em></p>
+<h2>1. Предмет договора</h2>
+<p>Исполнитель обязуется выполнить работы в согласованные сроки, а Заказчик обязуется принять и оплатить результат согласно спецификации ниже.</p>
+<table><tbody><tr><th>№</th><th>Наименование этапа</th><th>Срок</th><th>Стоимость, ₽</th></tr><tr><td>1</td><td>Разработка и тестирование</td><td>10 рабочих дней</td><td>120 000</td></tr><tr><td>2</td><td>Передача и сопровождение</td><td>5 рабочих дней</td><td>45 000</td></tr></tbody></table>
+<h2>2. Подписи сторон</h2>
+<p>Заказчик: ___________________ &nbsp;&nbsp;&nbsp; Исполнитель: ___________________</p>`,
+  },
+  {
+    id: 'meeting',
+    label: 'Протокол встречи',
+    title: 'Протокол_встречи.docx',
+    html: `<h1>Протокол рабочего совещания</h1>
+<p><strong>Дата:</strong> ${new Date().toLocaleDateString('ru-RU')} · <strong>Участники:</strong> Руководитель проекта, Разработка, Аналитика</p>
+<h2>Принятые решения</h2>
+<ol><li><p>Утвердить единый формат хранения OpenXML (.docx / .xlsx / .pptx).</p></li><li><p>Зафиксировать релизную сборку под Windows и Android.</p></li></ol>
+<h2>Поручения</h2>
+<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p>Подготовить итоговый отчёт до пятницы</p></li><li data-type="taskItem" data-checked="false"><p>Проверить резервное копирование на внешний носитель</p></li></ul>`,
+  },
+  {
+    id: 'report',
+    label: 'Аналитический отчёт',
+    title: 'Отчёт_Q4.docx',
+    html: `<h1>Аналитический отчёт по результатам квартала</h1>
+<h2>Краткое резюме</h2>
+<p>По итогам отчётного периода ключевые показатели производительности и надёжности превысили плановые ориентиры.</p>
+<table><tbody><tr><th>Показатель</th><th>План</th><th>Факт</th><th>Отклонение</th></tr><tr><td>Скорость запуска</td><td>&lt; 1.0 с</td><td>0.35 с</td><td><strong>+65%</strong></td></tr><tr><td>Потребление ОЗУ</td><td>&lt; 60 МБ</td><td>28 МБ</td><td><strong>+53%</strong></td></tr></tbody></table>`,
+  },
+];
+
+const TEXT_COLORS = ['#1E2430', '#185ABD', '#107C41', '#C43E1C', '#7C3AED', '#64748B'];
+
+function triggerDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+const STORAGE_KEY_WORD = 'omnioffice_pro_word_v3';
+
+const SPECIAL_SYMBOLS = [
+  '©', '®', '™', '§', '№', '₽', '€', '$', '£', '±', '×', '÷',
+  '≤', '≥', '≠', '≈', '→', '←', '↑', '↓', '•', '—', '«»', '°', '∞', '√',
+];
+
+function htmlToMarkdown(html: string): string {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, 'text/html');
+  const lines: string[] = [];
+
+  const walk = (node: ChildNode): string => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    const inner = Array.from(el.childNodes).map(walk).join('');
+    if (tag === 'strong' || tag === 'b') return `**${inner}**`;
+    if (tag === 'em' || tag === 'i') return `*${inner}*`;
+    if (tag === 'code') return `\`${inner}\``;
+    if (tag === 'a') return `[${inner}](${el.getAttribute('href') || ''})`;
+    if (tag === 'br') return '\n';
+    return inner;
+  };
+
+  for (const child of Array.from(doc.body.children)) {
+    const tag = child.tagName.toLowerCase();
+    if (tag === 'h1') lines.push(`# ${child.textContent?.trim() || ''}`, '');
+    else if (tag === 'h2') lines.push(`## ${child.textContent?.trim() || ''}`, '');
+    else if (tag === 'h3') lines.push(`### ${child.textContent?.trim() || ''}`, '');
+    else if (tag === 'blockquote') lines.push(`> ${child.textContent?.trim() || ''}`, '');
+    else if (tag === 'hr') lines.push('---', '');
+    else if (tag === 'ul' || tag === 'ol') {
+      const items = Array.from(child.querySelectorAll(':scope > li'));
+      items.forEach((li, idx) => {
+        const prefix = tag === 'ol' ? `${idx + 1}. ` : '- ';
+        lines.push(`${prefix}${Array.from(li.childNodes).map(walk).join('').trim()}`);
+      });
+      lines.push('');
+    } else if (tag === 'table') {
+      const rows = Array.from(child.querySelectorAll('tr'));
+      rows.forEach((tr, rIdx) => {
+        const cells = Array.from(tr.querySelectorAll('th, td')).map((c) =>
+          (c.textContent || '').trim().replace(/\|/g, '\\|')
+        );
+        lines.push(`| ${cells.join(' | ')} |`);
+        if (rIdx === 0) lines.push(`| ${cells.map(() => '---').join(' | ')} |`);
+      });
+      lines.push('');
+    } else {
+      const txt = Array.from(child.childNodes).map(walk).join('').trim();
+      if (txt) lines.push(txt, '');
+    }
+  }
+  return lines.join('\n').trim();
+}
+
+export function OmniWordEditor({
+  initialTitle = 'Документ_1.docx',
+  initialHtml,
+  incomingDoc,
+  onConsumeIncoming,
+  incomingAppendHtml,
+  onConsumeAppendHtml,
+  onAskAiAboutSelection,
+  darkChrome = false,
+  onChangeState,
+  onNotify,
+}: OmniWordEditorProps) {
+  const savedWord = useMemo(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_WORD);
+      if (!raw) return null;
+      return JSON.parse(raw) as {
+        title?: string;
+        html?: string;
+        headerText?: string;
+        footerText?: string;
+        watermarkText?: string;
+        comments?: WordCommentItem[];
+        snapshots?: WordSnapshotItem[];
+      };
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const [ribbonTab, setRibbonTab] = useState<WordRibbonTab>('Главная');
+  const [title, setTitle] = useState(savedWord?.title || initialTitle);
+  const [fontFamily, setFontFamily] = useState<'Manrope, sans-serif' | 'Georgia, serif' | '"JetBrains Mono", monospace'>('Manrope, sans-serif');
+  const [fontSizePt, setFontSizePt] = useState<number>(14);
+  const [lineHeight, setLineHeight] = useState<number>(1.65);
+  const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('portrait');
+  const [marginMode, setMarginMode] = useState<'normal' | 'narrow' | 'wide'>('normal');
+  const [headerText, setHeaderText] = useState(savedWord?.headerText ?? 'OmniOffice · Документ');
+  const [footerText, setFooterText] = useState(savedWord?.footerText ?? 'OmniOffice (Rust) · Стр. 1');
+  const [watermarkText, setWatermarkText] = useState(savedWord?.watermarkText ?? '');
+  const [zoom, setZoom] = useState<number>(100);
+  const [showRuler, setShowRuler] = useState(true);
+  const [showOutline, setShowOutline] = useState(true);
+  const [showComments, setShowComments] = useState(false);
+  const [showVersions, setShowVersions] = useState(false);
+  const [showSymbols, setShowSymbols] = useState(false);
+  const [showFindBar, setShowFindBar] = useState(false);
+  const [findText, setFindText] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [showLinkInput, setShowLinkInput] = useState(false);
+  const [linkUrlDraft, setLinkUrlDraft] = useState('https://');
+  const [focusMode, setFocusMode] = useState(false);
+  const [readOnly, setReadOnly] = useState(false);
+  const [comments, setComments] = useState<WordCommentItem[]>(
+    savedWord?.comments ?? [
+      {
+        id: 'c-init',
+        author: 'Рецензент',
+        text: 'Таблица и структура разделов готовы к экспорту в .docx.',
+        createdAt: 'Сегодня',
+        resolved: false,
+      },
+    ]
+  );
+  const [snapshots, setSnapshots] = useState<WordSnapshotItem[]>(savedWord?.snapshots ?? []);
+  const [diffSnapshotId, setDiffSnapshotId] = useState<string | null>(null);
+  const [commentDraft, setCommentDraft] = useState('');
+  const [headings, setHeadings] = useState<OutlineHeading[]>([]);
+  const [plainTextSnapshot, setPlainTextSnapshot] = useState('');
+  const [miniToolbarPos, setMiniToolbarPos] = useState<{ top: number; left: number } | null>(null);
+  const [isDictating, setIsDictating] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [showMailMerge, setShowMailMerge] = useState(false);
+  const [mergeFields, setMergeFields] = useState<Record<string, string>>({
+    Компания: 'ООО «Технологии Будущего»',
+    Директор: 'Иванов А.С.',
+    Дата: new Date().toLocaleDateString('ru-RU'),
+    Сумма: '215 000 ₽',
+  });
+  const [wordGoal, setWordGoal] = useState<number>(300);
+  const [columnsCount, setColumnsCount] = useState<1 | 2>(1);
+  const [footnoteCounter, setFootnoteCounter] = useState<number>(1);
+  const [showSlashBar, setShowSlashBar] = useState<boolean>(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imgInputRef = useRef<HTMLInputElement | null>(null);
+  const pageContainerRef = useRef<HTMLDivElement | null>(null);
+  const speechRecRef = useRef<{ stop: () => void } | null>(null);
+
+  const editor = useEditor({
+    extensions: [
+      StarterKit.configure({
+        heading: { levels: [1, 2, 3] },
+        link: { openOnClick: false },
+      }),
+      TextStyle,
+      Color,
+      Highlight.configure({ multicolor: true }),
+      TextAlign.configure({ types: ['heading', 'paragraph'] }),
+      Table.configure({ resizable: true }),
+      TableRow,
+      TableHeader,
+      TableCell,
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      Image.configure({ allowBase64: true }),
+      Placeholder.configure({ placeholder: 'Начните печатать документ...' }),
+    ],
+    content: initialHtml
+      ? plainTextToRichHtml(initialHtml)
+      : savedWord?.html || DEFAULT_WORD_HTML,
+    editable: !readOnly,
+    editorProps: {
+      attributes: {
+        class: 'omni-prose min-h-[580px]',
+        'aria-label': 'Редактор документа OmniWord',
+      },
+    },
+    onUpdate: ({ editor: ed }) => {
+      const html = ed.getHTML();
+      const plain = ed.getText();
+      setPlainTextSnapshot(plain);
+      extractHeadingsFromEditor(ed);
+      onChangeState({ title, html, plainText: plain, comments, headerText, footerText, watermarkText });
+    },
+    onSelectionUpdate: ({ editor: ed }) => {
+      const { from, to } = ed.state.selection;
+      if (from === to || readOnly) {
+        setMiniToolbarPos(null);
+        return;
+      }
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) {
+        setMiniToolbarPos(null);
+        return;
+      }
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      if (rect.width > 0 && rect.top > 70) {
+        setMiniToolbarPos({
+          top: Math.max(56, rect.top - 44),
+          left: Math.min(window.innerWidth - 260, Math.max(16, rect.left + rect.width / 2 - 120)),
+        });
+      } else {
+        setMiniToolbarPos(null);
+      }
+    },
+  });
+
+  const extractHeadingsFromEditor = (ed: ReturnType<typeof useEditor>) => {
+    if (!ed) return;
+    const list: OutlineHeading[] = [];
+    let idx = 0;
+    ed.state.doc.descendants((node) => {
+      if (node.type.name === 'heading') {
+        const level = (node.attrs.level as 1 | 2 | 3) || 1;
+        const text = node.textContent.trim();
+        if (text) {
+          list.push({ level, text, index: idx });
+        }
+        idx += 1;
+      }
+    });
+    setHeadings(list);
+  };
+
+  useEffect(() => {
+    if (!editor) return;
+    editor.setEditable(!readOnly);
+  }, [editor, readOnly]);
+
+  // Auto-persist Word state to localStorage + notify parent
+  useEffect(() => {
+    if (!editor) return;
+    const html = editor.getHTML();
+    const plain = editor.getText();
+    setPlainTextSnapshot(plain);
+    extractHeadingsFromEditor(editor);
+    onChangeState({ title, html, plainText: plain, comments, headerText, footerText, watermarkText });
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_WORD,
+        JSON.stringify({
+          title,
+          html,
+          headerText,
+          footerText,
+          watermarkText,
+          comments,
+          snapshots: snapshots.slice(0, 12),
+        })
+      );
+    } catch {
+      // ignore storage quota
+    }
+  }, [editor, title, plainTextSnapshot, comments, headerText, footerText, watermarkText, snapshots]);
+
+  // Apply externally loaded document (.docx / Drive / Native FS / Backup)
+  useEffect(() => {
+    if (!incomingDoc || !editor) return;
+    setTitle(incomingDoc.title.endsWith('.docx') ? incomingDoc.title : `${incomingDoc.title}.docx`);
+    const rich = plainTextToRichHtml(incomingDoc.content);
+    editor.commands.setContent(rich);
+    extractHeadingsFromEditor(editor);
+    setPlainTextSnapshot(editor.getText());
+    onConsumeIncoming?.();
+  }, [incomingDoc, editor, onConsumeIncoming]);
+
+  // Append cross-app HTML block (e.g., table sent from OmniExcel)
+  useEffect(() => {
+    if (!incomingAppendHtml || !editor) return;
+    editor.chain().focus('end').insertContent(incomingAppendHtml.html).run();
+    extractHeadingsFromEditor(editor);
+    setPlainTextSnapshot(editor.getText());
+    onConsumeAppendHtml?.();
+  }, [incomingAppendHtml, editor, onConsumeAppendHtml]);
+
+  const handleSaveSnapshot = (label?: string) => {
+    if (!editor) return;
+    const snap: WordSnapshotItem = {
+      id: `snap-${Date.now()}`,
+      label: label || `Версия ${snapshots.length + 1}`,
+      createdAt: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      html: editor.getHTML(),
+      plainText: editor.getText(),
+    };
+    setSnapshots((prev) => [snap, ...prev].slice(0, 12));
+    onNotify(`Снапшот «${snap.label}» сохранён в истории версий.`);
+  };
+
+  // Keyboard shortcuts (Ctrl+H Find & Replace, Ctrl+S Time-Travel Snapshot)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        setShowFindBar((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (editor?.isFocused) {
+          e.preventDefault();
+          handleSaveSnapshot();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editor, snapshots.length]);
+
+  const stats = useMemo(() => computeWordReadability(plainTextSnapshot), [plainTextSnapshot]);
+
+  const handleExportDocx = async () => {
+    if (!editor) return;
+    const cleanName = title.endsWith('.docx') ? title : `${title}.docx`;
+    const blob = await buildRichDocxBlob(cleanName.replace(/\.docx$/i, ''), editor.getHTML());
+    if (isNativeTauriRuntime()) {
+      try {
+        const savedPath = await saveNativeDocument(cleanName, new Uint8Array(await blob.arrayBuffer()));
+        onNotify(`Сохранено на диск через Rust: ${savedPath}`);
+        return;
+      } catch {
+        // Fallback to download
+      }
+    }
+    triggerDownload(blob, cleanName);
+    onNotify(`Экспортирован документ «${cleanName}» с сохранением форматирования и таблиц.`);
+  };
+
+  const handleExportHtml = () => {
+    if (!editor) return;
+    const cleanName = title.replace(/\.docx$/i, '') + '.html';
+    const fullHtml = `<!doctype html><html lang="ru"><head><meta charset="utf-8"/><title>${title}</title><style>body{font-family:Segoe UI,Arial,sans-serif;max-width:820px;margin:32px auto;line-height:1.65;color:#1E2430}table{border-collapse:collapse;width:100%}th,td{border:1px solid #CBD5E1;padding:8px}th{background:#F1F5F9}</style></head><body>${editor.getHTML()}</body></html>`;
+    triggerDownload(new Blob([fullHtml], { type: 'text/html;charset=utf-8' }), cleanName);
+    onNotify(`Экспортирован HTML-документ «${cleanName}».`);
+  };
+
+  const handleExportMarkdown = () => {
+    if (!editor) return;
+    const cleanName = title.replace(/\.docx$/i, '') + '.md';
+    const md = htmlToMarkdown(editor.getHTML());
+    triggerDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), cleanName);
+    onNotify(`Экспортирован Markdown-документ «${cleanName}».`);
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editor) return;
+    try {
+      if (file.name.toLowerCase().endsWith('.docx')) {
+        const html = await parseDocxToRichHtml(await file.arrayBuffer());
+        editor.commands.setContent(html);
+        setTitle(file.name);
+        onNotify(`Импортирован документ Word «${file.name}».`);
+      } else {
+        const txt = await file.text();
+        editor.commands.setContent(plainTextToRichHtml(txt));
+        setTitle(file.name.replace(/\.(md|txt|html)$/i, '.docx'));
+        onNotify(`Импортирован файл «${file.name}».`);
+      }
+      extractHeadingsFromEditor(editor);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Не удалось открыть документ.');
+    }
+  };
+
+  const handleInsertImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editor) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        editor.chain().focus().setImage({ src: reader.result, alt: file.name }).run();
+        onNotify(`Изображение «${file.name}» вставлено в документ.`);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleInsertToc = () => {
+    if (!editor) return;
+    if (headings.length === 0) {
+      onNotify('Сначала добавьте в документ заголовки H1–H3.');
+      return;
+    }
+    const itemsHtml = headings
+      .map((h) => `<li><p>${h.level > 1 ? '↳ ' : ''}<strong>${h.text}</strong></p></li>`)
+      .join('');
+    editor
+      .chain()
+      .focus()
+      .insertContentAt(0, `<h2>Оглавление</h2><ol>${itemsHtml}</ol><hr/>`)
+      .run();
+    onNotify('В начало документа вставлено оглавление.');
+  };
+
+  const handleFindReplaceAll = () => {
+    if (!editor || !findText.trim()) return;
+    const currentHtml = editor.getHTML();
+    const escaped = findText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'gi');
+    const matches = currentHtml.match(regex)?.length ?? 0;
+    if (matches === 0) {
+      onNotify(`Совпадений для «${findText}» не найдено.`);
+      return;
+    }
+    editor.commands.setContent(currentHtml.replace(regex, replaceText));
+    onNotify(`Заменено совпадений: ${matches}.`);
+  };
+
+  const handleApplySmartQuotes = () => {
+    if (!editor) return;
+    const nextHtml = editor.getHTML().replace(/"([^"<>]+)"/g, '«$1»');
+    editor.commands.setContent(nextHtml);
+    onNotify('Применены типографские кавычки «ёлочки».');
+  };
+
+  const scrollToHeading = (headingIndex: number) => {
+    const container = pageContainerRef.current;
+    if (!container) return;
+    const els = container.querySelectorAll('h1, h2, h3');
+    const target = els[headingIndex];
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  const isInTable = editor?.isActive('table') ?? false;
+  const pagePaddingClass =
+    marginMode === 'narrow'
+      ? 'px-5 py-6 sm:px-8 sm:py-8'
+      : marginMode === 'wide'
+        ? 'px-8 py-8 sm:px-20 sm:py-14'
+        : 'px-6 py-7 sm:px-14 sm:py-11';
+  const pageWidthClass = orientation === 'landscape' ? 'max-w-[1040px]' : 'max-w-[820px]';
+
+  if (!editor) return null;
+
+  return (
+    <div className="flex flex-1 flex-col bg-[#F3F4F6]">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".docx,.md,.txt,.html"
+        onChange={(e) => void handleImportFile(e)}
+        className="hidden"
+      />
+      <input
+        ref={imgInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleInsertImageFile}
+        className="hidden"
+      />
+
+      {/* Focus mode exit strip */}
+      {focusMode ? (
+        <div className="no-print flex items-center justify-between border-b border-[#D8DDE6] bg-white px-4 py-2 text-xs">
+          <span className="font-semibold text-[#185ABD]">Фокус-режим · {title}</span>
+          <button
+            type="button"
+            onClick={() => setFocusMode(false)}
+            className="inline-flex items-center gap-1.5 rounded bg-[#185ABD] px-3 py-1 font-semibold text-white hover:bg-[#144A9C]"
+          >
+            <X className="h-3.5 w-3.5" />
+            <span>Выйти</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* Authentic MS Word Ribbon Sub-Tabs */}
+          <div
+            className="no-print flex items-center gap-1 border-b border-[#E2E5EC] bg-[#F8FAFC] px-3 text-xs overflow-x-auto"
+            role="tablist"
+            aria-label="Вкладки ленты MS Office"
+          >
+            {(['Файл', 'Главная', 'Вставка', 'Макет', 'Рецензирование', 'Вид'] as const).map((tab) => {
+              const active = ribbonTab === tab;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setRibbonTab(tab)}
+                  className={`relative px-3 py-2 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    active ? 'text-[#185ABD] font-semibold' : 'text-[#475569] hover:text-[#1E2430]'
+                  }`}
+                >
+                  {tab}
+                  {active && (
+                    <span
+                      className="absolute bottom-0 left-2 right-2 h-[2px] rounded-t bg-[#185ABD]"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Contextual MS Word Command Bar */}
+          <div className="no-print flex flex-wrap items-center gap-1.5 border-b border-[#D8DDE6] bg-white px-3 py-1.5 text-xs">
+            {ribbonTab === 'Файл' && (
+              <>
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-[#525C6E]">
+                  <span>Имя:</span>
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    aria-label="Имя документа Word"
+                    className="w-44 rounded border border-[#CBD5E1] px-2 py-1 text-xs font-medium text-[#1E2430] focus:border-[#185ABD] focus:outline-none"
+                  />
+                </label>
+                <div className="h-5 w-px bg-[#E2E5EC]" />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#1E2430] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Открыть .docx</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExportDocx()}
+                  className="inline-flex items-center gap-1.5 rounded bg-[#EFF6FF] px-2.5 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE] whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Сохранить .docx</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportHtml}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                >
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  <span>HTML</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportMarkdown}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                >
+                  <FileDown className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Markdown (.md)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Печать / PDF</span>
+                </button>
+                <div className="h-5 w-px bg-[#E2E5EC]" />
+                <span className="text-[11px] text-[#525C6E]">Шаблоны:</span>
+                {WORD_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => {
+                      setTitle(tpl.title);
+                      editor.commands.setContent(tpl.html);
+                      extractHeadingsFromEditor(editor);
+                      onNotify(`Применён шаблон «${tpl.label}».`);
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-[#E2E5EC] px-2 py-1 text-[11px] font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0"
+                  >
+                    <FilePlus2 className="h-3 w-3 text-[#185ABD]" />
+                    <span>{tpl.label}</span>
+                  </button>
+                ))}
+              </>
+            )}
+
+            {ribbonTab === 'Главная' && (
+              <>
+                <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E2E5EC]">
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().undo().run()}
+                    disabled={!editor.can().undo()}
+                    title="Отменить (Ctrl+Z)"
+                    aria-label="Отменить"
+                    className="rounded p-1.5 text-[#334155] hover:bg-[#F3F4F6] disabled:opacity-35"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().redo().run()}
+                    disabled={!editor.can().redo()}
+                    title="Повторить (Ctrl+Y)"
+                    aria-label="Повторить"
+                    className="rounded p-1.5 text-[#334155] hover:bg-[#F3F4F6] disabled:opacity-35"
+                  >
+                    <Redo2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <select
+                  value={fontFamily}
+                  onChange={(e) => setFontFamily(e.target.value as typeof fontFamily)}
+                  aria-label="Шрифт документа"
+                  className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-xs text-[#1E2430]"
+                >
+                  <option value="Manrope, sans-serif">Manrope</option>
+                  <option value="Georgia, serif">Georgia</option>
+                  <option value='"JetBrains Mono", monospace'>JetBrains Mono</option>
+                </select>
+
+                <select
+                  value={fontSizePt}
+                  onChange={(e) => setFontSizePt(Number(e.target.value))}
+                  aria-label="Размер шрифта"
+                  className="rounded border border-[#CBD5E1] bg-white px-1.5 py-1 font-mono text-xs text-[#1E2430]"
+                >
+                  {[12, 13, 14, 15, 16, 18, 20].map((sz) => (
+                    <option key={sz} value={sz}>
+                      {sz} pt
+                    </option>
+                  ))}
+                </select>
+
+                <div className="flex items-center gap-0.5 px-1.5 border-x border-[#E2E5EC]">
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
+                    aria-pressed={editor.isActive('heading', { level: 1 })}
+                    title="Заголовок 1"
+                    className={`rounded p-1.5 ${editor.isActive('heading', { level: 1 }) ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <Heading1 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+                    aria-pressed={editor.isActive('heading', { level: 2 })}
+                    title="Заголовок 2"
+                    className={`rounded p-1.5 ${editor.isActive('heading', { level: 2 }) ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <Heading2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
+                    aria-pressed={editor.isActive('heading', { level: 3 })}
+                    title="Заголовок 3"
+                    className={`rounded p-1.5 ${editor.isActive('heading', { level: 3 }) ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <Heading3 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E2E5EC]">
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleBold().run()}
+                    aria-pressed={editor.isActive('bold')}
+                    title="Полужирный (Ctrl+B)"
+                    className={`rounded p-1.5 ${editor.isActive('bold') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <Bold className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleItalic().run()}
+                    aria-pressed={editor.isActive('italic')}
+                    title="Курсив (Ctrl+I)"
+                    className={`rounded p-1.5 ${editor.isActive('italic') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <Italic className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleUnderline().run()}
+                    aria-pressed={editor.isActive('underline')}
+                    title="Подчёркнутый (Ctrl+U)"
+                    className={`rounded p-1.5 ${editor.isActive('underline') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <UnderlineIcon className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleStrike().run()}
+                    aria-pressed={editor.isActive('strike')}
+                    title="Зачёркнутый"
+                    className={`rounded p-1.5 ${editor.isActive('strike') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <Strikethrough className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleHighlight({ color: '#FEF08A' }).run()}
+                    aria-pressed={editor.isActive('highlight')}
+                    title="Маркер выделения"
+                    className={`rounded p-1.5 ${editor.isActive('highlight') ? 'bg-[#FEF9C3] text-[#854D0E]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <Highlighter className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {/* Inline Text Color Swatches */}
+                <div className="flex items-center gap-1 pr-1.5 border-r border-[#E2E5EC]">
+                  {TEXT_COLORS.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => editor.chain().focus().setColor(hex).run()}
+                      title={`Цвет текста ${hex}`}
+                      aria-label={`Цвет текста ${hex}`}
+                      className="h-4 w-4 rounded-full border border-[#CBD5E1] transition-transform hover:scale-110"
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
+
+                {/* Alignment */}
+                <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E2E5EC]">
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().setTextAlign('left').run()}
+                    title="По левому краю"
+                    className={`rounded p-1.5 ${editor.isActive({ textAlign: 'left' }) ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <AlignLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().setTextAlign('center').run()}
+                    title="По центру"
+                    className={`rounded p-1.5 ${editor.isActive({ textAlign: 'center' }) ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <AlignCenter className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().setTextAlign('right').run()}
+                    title="По правому краю"
+                    className={`rounded p-1.5 ${editor.isActive({ textAlign: 'right' }) ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <AlignRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().setTextAlign('justify').run()}
+                    title="По ширине"
+                    className={`rounded p-1.5 ${editor.isActive({ textAlign: 'justify' }) ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <AlignJustify className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {/* Lists & Quote */}
+                <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E2E5EC]">
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleBulletList().run()}
+                    aria-pressed={editor.isActive('bulletList')}
+                    title="Маркированный список"
+                    className={`rounded p-1.5 ${editor.isActive('bulletList') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <List className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleOrderedList().run()}
+                    aria-pressed={editor.isActive('orderedList')}
+                    title="Нумерованный список"
+                    className={`rounded p-1.5 ${editor.isActive('orderedList') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <ListOrdered className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleTaskList().run()}
+                    aria-pressed={editor.isActive('taskList')}
+                    title="Чек-лист задач"
+                    className={`rounded p-1.5 ${editor.isActive('taskList') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <CheckSquare className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleBlockquote().run()}
+                    aria-pressed={editor.isActive('blockquote')}
+                    title="Цитата"
+                    className={`rounded p-1.5 ${editor.isActive('blockquote') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+                  >
+                    <Quote className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().unsetAllMarks().clearNodes().run()}
+                    title="Очистить форматирование"
+                    className="rounded p-1.5 text-[#334155] hover:bg-[#F3F4F6]"
+                  >
+                    <Eraser className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowFindBar((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 font-medium whitespace-nowrap shrink-0 ${
+                    showFindBar ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  <span>Найти</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleExportDocx()}
+                  className="ml-auto inline-flex items-center gap-1.5 rounded bg-[#EFF6FF] px-2.5 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE] whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Экспорт .docx</span>
+                </button>
+              </>
+            )}
+
+            {ribbonTab === 'Вставка' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    editor
+                      .chain()
+                      .focus()
+                      .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+                      .run()
+                  }
+                  className="inline-flex items-center gap-1.5 rounded bg-[#EFF6FF] px-2.5 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE] whitespace-nowrap shrink-0"
+                >
+                  <TableIcon className="h-3.5 w-3.5" />
+                  <span>Таблица 3×3</span>
+                </button>
+
+                {isInTable && (
+                  <div className="flex items-center gap-1 px-2 border-x border-[#E2E5EC]">
+                    <button
+                      type="button"
+                      onClick={() => editor.chain().focus().addRowAfter().run()}
+                      className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap"
+                    >
+                      <Rows className="h-3.5 w-3.5" />
+                      <span>+ Строка</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => editor.chain().focus().addColumnAfter().run()}
+                      className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap"
+                    >
+                      <Columns className="h-3.5 w-3.5" />
+                      <span>+ Столбец</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => editor.chain().focus().deleteTable().run()}
+                      className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#B91C1C] hover:bg-[#FEF2F2] whitespace-nowrap"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Удалить таблицу</span>
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => imgInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                >
+                  <ImagePlus className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Изображение</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowLinkInput((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                >
+                  <Link2 className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Ссылка</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => editor.chain().focus().setHorizontalRule().run()}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                  <span>Разделитель</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    editor
+                      .chain()
+                      .focus()
+                      .insertContent(new Date().toLocaleDateString('ru-RU'))
+                      .run()
+                  }
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                  <span>Дата</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleInsertToc}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#185ABD] hover:bg-[#EFF6FF] whitespace-nowrap shrink-0"
+                >
+                  <ListTree className="h-3.5 w-3.5" />
+                  <span>Оглавление (TOC)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowSymbols((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 ${
+                    showSymbols ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Спецсимволы</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    editor
+                      .chain()
+                      .focus()
+                      .insertContent('<hr/><p><em>— Разрыв страницы —</em></p>')
+                      .run();
+                    onNotify('Вставлен разрыв страницы.');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                >
+                  <Scissors className="h-3.5 w-3.5" />
+                  <span>Разрыв страницы</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    editor
+                      .chain()
+                      .focus()
+                      .insertContent(
+                        '<table><tbody><tr><th>Исполнитель</th><th>Заказчик</th></tr><tr><td>Подпись: _______________<br/>Дата: ' +
+                          new Date().toLocaleDateString('ru-RU') +
+                          '</td><td>Подпись: _______________<br/>М.П.</td></tr></tbody></table>'
+                      )
+                      .run();
+                    onNotify('Вставлен блок подписей и реквизитов.');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                >
+                  <FileSignature className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Блок подписи</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idx = footnoteCounter;
+                    setFootnoteCounter((n) => n + 1);
+                    const supDigits = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+                    const supMark = String(idx)
+                      .split('')
+                      .map((d) => supDigits[Number(d)] || d)
+                      .join('');
+                    editor
+                      .chain()
+                      .focus()
+                      .insertContent(` ${supMark} `)
+                      .run();
+                    const endPos = editor.state.doc.content.size;
+                    editor
+                      .chain()
+                      .insertContentAt(
+                        endPos,
+                        `<p><em>${supMark} Примечание / ссылка на источник (отредактируйте текст сноски).</em></p>`
+                      )
+                      .run();
+                    onNotify(`Добавлена пронумерованная сноска [${idx}].`);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                >
+                  <Braces className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Сноска [{footnoteCounter}]</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSlashBar((v) => !v)}
+                  aria-pressed={showSlashBar}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 ${
+                    showSlashBar ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <FilePlus2 className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Блоки /</span>
+                </button>
+              </>
+            )}
+
+            {ribbonTab === 'Макет' && (
+              <>
+                <span className="text-[11px] text-[#525C6E]">Ориентация:</span>
+                {(['portrait', 'landscape'] as const).map((o) => (
+                  <button
+                    key={o}
+                    type="button"
+                    onClick={() => setOrientation(o)}
+                    className={`rounded px-2.5 py-1 font-medium ${
+                      orientation === o ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                    }`}
+                  >
+                    {o === 'portrait' ? 'Книжная' : 'Альбомная'}
+                  </button>
+                ))}
+                <div className="h-5 w-px bg-[#E2E5EC]" />
+                <span className="text-[11px] text-[#525C6E]">Поля:</span>
+                {(
+                  [
+                    { id: 'narrow', label: 'Узкие' },
+                    { id: 'normal', label: 'Обычные' },
+                    { id: 'wide', label: 'Широкие' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setMarginMode(m.id)}
+                    className={`rounded px-2 py-1 font-medium ${
+                      marginMode === m.id ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+                <div className="h-5 w-px bg-[#E2E5EC]" />
+                <span className="text-[11px] text-[#525C6E]">Интервал:</span>
+                {[1.25, 1.5, 1.65, 2.0].map((lh) => (
+                  <button
+                    key={lh}
+                    type="button"
+                    onClick={() => setLineHeight(lh)}
+                    className={`rounded px-2 py-1 font-mono text-[11px] ${
+                      lineHeight === lh ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                    }`}
+                  >
+                    {lh}
+                  </button>
+                ))}
+                <div className="h-5 w-px bg-[#E2E5EC]" />
+                <span className="text-[11px] text-[#525C6E]">Колонки:</span>
+                {([1, 2] as const).map((cnt) => (
+                  <button
+                    key={cnt}
+                    type="button"
+                    onClick={() => setColumnsCount(cnt)}
+                    className={`rounded px-2 py-1 text-[11px] font-medium ${
+                      columnsCount === cnt ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                    }`}
+                  >
+                    {cnt === 1 ? '1 колонка' : '2 колонки'}
+                  </button>
+                ))}
+                <div className="h-5 w-px bg-[#E2E5EC]" />
+                <span className="inline-flex items-center gap-1 text-[11px] text-[#525C6E]">
+                  <Stamp className="h-3.5 w-3.5 text-[#185ABD]" /> Подложка:
+                </span>
+                {(['', 'ЧЕРНОВИК', 'КОНФИДЕНЦИАЛЬНО', 'УТВЕРЖДЕНО'] as const).map((wm) => (
+                  <button
+                    key={wm || 'none'}
+                    type="button"
+                    onClick={() => setWatermarkText(wm)}
+                    className={`rounded px-2 py-1 text-[11px] font-medium ${
+                      watermarkText === wm ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                    }`}
+                  >
+                    {wm || 'Нет'}
+                  </button>
+                ))}
+                <input
+                  type="text"
+                  value={watermarkText}
+                  onChange={(e) => setWatermarkText(e.target.value)}
+                  placeholder="Своя подложка..."
+                  aria-label="Текст водяного знака"
+                  className="w-28 rounded border border-[#CBD5E1] px-2 py-1 text-xs"
+                />
+                <div className="h-5 w-px bg-[#E2E5EC]" />
+                <input
+                  type="text"
+                  value={headerText}
+                  onChange={(e) => setHeaderText(e.target.value)}
+                  placeholder="Верхний колонтитул..."
+                  aria-label="Верхний колонтитул"
+                  className="w-36 rounded border border-[#CBD5E1] px-2 py-1 text-xs"
+                />
+                <input
+                  type="text"
+                  value={footerText}
+                  onChange={(e) => setFooterText(e.target.value)}
+                  placeholder="Нижний колонтитул..."
+                  aria-label="Нижний колонтитул"
+                  className="w-40 rounded border border-[#CBD5E1] px-2 py-1 text-xs"
+                />
+              </>
+            )}
+
+            {ribbonTab === 'Рецензирование' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowComments((v) => !v)}
+                  aria-pressed={showComments}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                    showComments ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>Комментарии ({comments.filter((c) => !c.resolved).length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSaveSnapshot()}
+                  className="inline-flex items-center gap-1.5 rounded bg-[#EFF6FF] px-2.5 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE]"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  <span>Сохранить версию (Ctrl+S)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowVersions((v) => !v)}
+                  aria-pressed={showVersions}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                    showVersions ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <History className="h-3.5 w-3.5" />
+                  <span>История и Diff ({snapshots.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isDictating) {
+                      speechRecRef.current?.stop();
+                      setIsDictating(false);
+                      onNotify('Голосовой ввод остановлен.');
+                      return;
+                    }
+                    const win = window as unknown as {
+                      SpeechRecognition?: new () => {
+                        lang: string;
+                        continuous: boolean;
+                        interimResults: boolean;
+                        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+                        onerror: (() => void) | null;
+                        onend: (() => void) | null;
+                        start: () => void;
+                        stop: () => void;
+                      };
+                      webkitSpeechRecognition?: new () => {
+                        lang: string;
+                        continuous: boolean;
+                        interimResults: boolean;
+                        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+                        onerror: (() => void) | null;
+                        onend: (() => void) | null;
+                        start: () => void;
+                        stop: () => void;
+                      };
+                    };
+                    const SpeechCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+                    if (!SpeechCtor) {
+                      onNotify('Голосовой ввод поддерживается в Chrome / Edge и нативной сборке Windows/Android.');
+                      return;
+                    }
+                    const rec = new SpeechCtor();
+                    rec.lang = 'ru-RU';
+                    rec.continuous = true;
+                    rec.interimResults = false;
+                    rec.onresult = (ev) => {
+                      const lastIdx = ev.results.length - 1;
+                      const spoken = ev.results[lastIdx]?.[0]?.transcript?.trim();
+                      if (spoken) {
+                        editor.chain().focus().insertContent(`${spoken} `).run();
+                      }
+                    };
+                    rec.onerror = () => setIsDictating(false);
+                    rec.onend = () => setIsDictating(false);
+                    speechRecRef.current = rec;
+                    rec.start();
+                    setIsDictating(true);
+                    onNotify('Голосовой ввод активен (ru-RU) — диктуйте текст.');
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                    isDictating
+                      ? 'bg-[#DC2626] text-white font-semibold'
+                      : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  {isDictating ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                  <span>{isDictating ? 'Стоп диктовки' : 'Диктовка'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+                      onNotify('Синтез речи недоступен в этом браузере.');
+                      return;
+                    }
+                    if (isSpeaking) {
+                      window.speechSynthesis.cancel();
+                      setIsSpeaking(false);
+                      return;
+                    }
+                    const textToRead = editor.getText().trim();
+                    if (!textToRead) return;
+                    window.speechSynthesis.cancel();
+                    const utter = new SpeechSynthesisUtterance(textToRead.slice(0, 4000));
+                    utter.lang = 'ru-RU';
+                    utter.onend = () => setIsSpeaking(false);
+                    utter.onerror = () => setIsSpeaking(false);
+                    setIsSpeaking(true);
+                    window.speechSynthesis.speak(utter);
+                    onNotify('Озвучивание документа запущено.');
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                    isSpeaking
+                      ? 'bg-[#185ABD] text-white font-semibold'
+                      : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  {isSpeaking ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                  <span>{isSpeaking ? 'Стоп озвучки' : 'Озвучить'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowMailMerge((v) => !v)}
+                  aria-pressed={showMailMerge}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                    showMailMerge ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <Braces className="h-3.5 w-3.5" />
+                  <span>Поля &#123;&#123;...&#125;&#125;</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApplySmartQuotes}
+                  className="rounded border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F1F5F9]"
+                >
+                  Типографика «ёлочки»
+                </button>
+                <div className="ml-auto hidden sm:flex items-center gap-2 font-mono text-[11px] tabular-nums text-[#525C6E]">
+                  <span>Слов: {stats.words}</span>
+                  <span>·</span>
+                  <span>Уник.: {stats.uniqueWords}</span>
+                  <span>·</span>
+                  <span>~{stats.readingMinutes} мин чтения</span>
+                </div>
+              </>
+            )}
+
+            {ribbonTab === 'Вид' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowOutline((v) => !v)}
+                  aria-pressed={showOutline}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                    showOutline ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <ListTree className="h-3.5 w-3.5" />
+                  <span>Навигация ({headings.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowRuler((v) => !v)}
+                  aria-pressed={showRuler}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                    showRuler ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <Ruler className="h-3.5 w-3.5" />
+                  <span>Линейка</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReadOnly((v) => !v)}
+                  aria-pressed={readOnly}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                    readOnly ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>{readOnly ? 'Только чтение' : 'Режим правки'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFocusMode(true)}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  <span>Фокус-режим</span>
+                </button>
+                <div className="h-5 w-px bg-[#E2E5EC]" />
+                <span className="text-[11px] text-[#525C6E]">Масштаб:</span>
+                {[85, 100, 115, 130].map((z) => (
+                  <button
+                    key={z}
+                    type="button"
+                    onClick={() => setZoom(z)}
+                    className={`rounded px-2 py-1 font-mono text-[11px] ${
+                      zoom === z ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                    }`}
+                  >
+                    {z}%
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+
+          {/* Inline Link Input Popover (zero window.prompt) */}
+          {showLinkInput && (
+            <div className="no-print flex flex-wrap items-center gap-2 border-b border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2 text-xs">
+              <span className="font-semibold text-[#185ABD]">Вставить ссылку:</span>
+              <input
+                type="url"
+                value={linkUrlDraft}
+                onChange={(e) => setLinkUrlDraft(e.target.value)}
+                placeholder="https://example.com"
+                className="w-64 rounded border border-[#93C5FD] bg-white px-2.5 py-1 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (linkUrlDraft.trim()) {
+                    editor.chain().focus().setLink({ href: linkUrlDraft.trim() }).run();
+                    setShowLinkInput(false);
+                  }
+                }}
+                className="rounded bg-[#185ABD] px-3 py-1 font-semibold text-white hover:bg-[#144A9C]"
+              >
+                Применить
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  editor.chain().focus().unsetLink().run();
+                  setShowLinkInput(false);
+                }}
+                className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-[#334155]"
+              >
+                Убрать ссылку
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowLinkInput(false)}
+                aria-label="Закрыть панель ссылки"
+                className="ml-auto rounded p-1 text-[#525C6E] hover:bg-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Inline Special Symbols Bar */}
+          {showSymbols && (
+            <div className="no-print flex flex-wrap items-center gap-1 border-b border-[#BFDBFE] bg-[#F8FAFC] px-4 py-2 text-xs">
+              <span className="mr-1 font-semibold text-[#185ABD]">Спецсимволы:</span>
+              {SPECIAL_SYMBOLS.map((sym) => (
+                <button
+                  key={sym}
+                  type="button"
+                  onClick={() => editor.chain().focus().insertContent(sym).run()}
+                  className="h-7 min-w-7 rounded border border-[#CBD5E1] bg-white px-1.5 font-mono text-xs hover:border-[#185ABD] hover:bg-[#EFF6FF]"
+                >
+                  {sym}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setShowSymbols(false)}
+                aria-label="Закрыть панель спецсимволов"
+                className="ml-auto rounded p-1 text-[#525C6E] hover:bg-[#E2E5EC]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Inline Mail Merge / Template Variables Bar */}
+          {showMailMerge && (
+            <div className="no-print flex flex-wrap items-center gap-2 border-b border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2 text-xs">
+              <span className="font-semibold text-[#185ABD]">Поля слияния:</span>
+              {Object.entries(mergeFields).map(([key, val]) => (
+                <div key={key} className="inline-flex items-center gap-1 rounded border border-[#93C5FD] bg-white px-1.5 py-0.5">
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().insertContent(`{{${key}}}`).run()}
+                    title={`Вставить тег {{${key}}} в текст`}
+                    className="font-mono text-[11px] font-semibold text-[#185ABD] hover:underline"
+                  >
+                    {`{{${key}}}`}
+                  </button>
+                  <span>=</span>
+                  <input
+                    type="text"
+                    value={val}
+                    onChange={(e) =>
+                      setMergeFields((prev) => ({ ...prev, [key]: e.target.value }))
+                    }
+                    className="w-28 bg-transparent text-[11px] text-[#1E2430] focus:outline-none"
+                  />
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  let html = editor.getHTML();
+                  let replacements = 0;
+                  for (const [k, v] of Object.entries(mergeFields)) {
+                    const token = `{{${k}}}`;
+                    if (html.includes(token)) {
+                      html = html.split(token).join(v);
+                      replacements += 1;
+                    }
+                  }
+                  if (replacements === 0) {
+                    onNotify('В документе не найдено тегов {{...}}. Нажмите на название тега слева, чтобы вставить его.');
+                    return;
+                  }
+                  editor.commands.setContent(html);
+                  extractHeadingsFromEditor(editor);
+                  setPlainTextSnapshot(editor.getText());
+                  onNotify(`Подставлено полей слияния: ${replacements}.`);
+                }}
+                className="rounded bg-[#185ABD] px-2.5 py-1 font-semibold text-white hover:bg-[#144A9C]"
+              >
+                Заменить все поля
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMailMerge(false)}
+                aria-label="Закрыть поля слияния"
+                className="ml-auto rounded p-1 text-[#525C6E] hover:bg-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Inline Find & Replace Bar */}
+          {showFindBar && (
+            <div className="no-print flex flex-wrap items-center gap-2 border-b border-[#E2E5EC] bg-[#F8FAFC] px-4 py-2 text-xs">
+              <input
+                type="text"
+                value={findText}
+                onChange={(e) => setFindText(e.target.value)}
+                placeholder="Найти в документе..."
+                className="w-48 rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs"
+              />
+              <input
+                type="text"
+                value={replaceText}
+                onChange={(e) => setReplaceText(e.target.value)}
+                placeholder="Заменить на..."
+                className="w-48 rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs"
+              />
+              <button
+                type="button"
+                onClick={handleFindReplaceAll}
+                className="rounded bg-[#185ABD] px-3 py-1 font-semibold text-white hover:bg-[#144A9C]"
+              >
+                Заменить всё
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFindBar(false)}
+                aria-label="Закрыть поиск"
+                className="ml-auto rounded p-1 text-[#525C6E] hover:bg-[#E2E5EC]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Floating Selection Mini-Toolbar (authentic MS Word quick-format bar) */}
+      {miniToolbarPos && !readOnly && (
+        <div
+          style={{ top: miniToolbarPos.top, left: miniToolbarPos.left }}
+          onMouseDown={(e) => e.preventDefault()}
+          className="no-print fixed z-40 flex items-center gap-0.5 rounded-md border border-[#CBD5E1] bg-white px-1.5 py-1 shadow-lg"
+        >
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleBold().run()}
+            className={`rounded p-1.5 ${editor.isActive('bold') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+            title="Полужирный"
+          >
+            <Bold className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleItalic().run()}
+            className={`rounded p-1.5 ${editor.isActive('italic') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+            title="Курсив"
+          >
+            <Italic className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleUnderline().run()}
+            className={`rounded p-1.5 ${editor.isActive('underline') ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+            title="Подчёркнутый"
+          >
+            <UnderlineIcon className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleHighlight({ color: '#FEF08A' }).run()}
+            className={`rounded p-1.5 ${editor.isActive('highlight') ? 'bg-[#FEF9C3] text-[#854D0E]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+            title="Маркер"
+          >
+            <Highlighter className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+            className={`rounded p-1.5 ${editor.isActive('heading', { level: 2 }) ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#334155] hover:bg-[#F3F4F6]'}`}
+            title="Заголовок 2"
+          >
+            <Heading2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowLinkInput(true);
+              setMiniToolbarPos(null);
+            }}
+            className="rounded p-1.5 text-[#334155] hover:bg-[#F3F4F6]"
+            title="Вставить ссылку"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+          </button>
+          {onAskAiAboutSelection && (
+            <button
+              type="button"
+              onClick={() => {
+                const { from, to } = editor.state.selection;
+                const selected = editor.state.doc.textBetween(from, to, ' ').trim();
+                setMiniToolbarPos(null);
+                if (!selected) return;
+                onAskAiAboutSelection(
+                  `Улучши стиль, исправь ошибки и сделай более убедительным следующий фрагмент документа (верни чистый HTML):\n\n«${selected}»`
+                );
+              }}
+              className="ml-0.5 inline-flex items-center gap-1 rounded bg-[#185ABD] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C]"
+              title="Отправить выделенный фрагмент в ИИ Copilot"
+            >
+              <Sparkles className="h-3 w-3" />
+              <span>ИИ</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Quick Slash Block Inserter Bar */}
+      {showSlashBar && !focusMode && (
+        <div className="no-print flex flex-wrap items-center gap-1.5 border-b border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 text-xs">
+          <span className="font-semibold text-[#185ABD]">Быстрые блоки (/):</span>
+          {[
+            { label: 'Заголовок H2', run: () => editor.chain().focus().insertContent('<h2>Новый раздел</h2><p></p>').run() },
+            { label: 'Таблица 3×3', run: () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
+            { label: 'Чек-лист', run: () => editor.chain().focus().toggleTaskList().run() },
+            { label: 'Цитата', run: () => editor.chain().focus().insertContent('<blockquote><p>Ключевой вывод или заметка...</p></blockquote>').run() },
+            { label: 'Блок кода', run: () => editor.chain().focus().toggleCodeBlock().run() },
+            { label: 'Разделитель', run: () => editor.chain().focus().setHorizontalRule().run() },
+            {
+              label: 'Блок КП / Смета',
+              run: () =>
+                editor
+                  .chain()
+                  .focus()
+                  .insertContent(
+                    '<table><tbody><tr><th>Этап</th><th>Описание</th><th>Срок</th><th>Сумма, ₽</th></tr><tr><td>1</td><td>Анализ и проектирование</td><td>5 дн.</td><td>45 000</td></tr><tr><td>2</td><td>Реализация и сдача</td><td>10 дн.</td><td>120 000</td></tr></tbody></table>'
+                  )
+                  .run(),
+            },
+          ].map((blk) => (
+            <button
+              key={blk.label}
+              type="button"
+              onClick={() => {
+                blk.run();
+                onNotify(`Вставлен блок «${blk.label}».`);
+              }}
+              className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#334155] hover:border-[#185ABD] hover:text-[#185ABD]"
+            >
+              + {blk.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setShowSlashBar(false)}
+            aria-label="Скрыть быстрые блоки"
+            className="ml-auto rounded p-0.5 text-[#64748B] hover:bg-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Document Desk: Outline Sidebar + A4 WYSIWYG Page + Optional Comments / Version Diff */}
+      <div className={`flex flex-1 min-h-0 overflow-hidden ${darkChrome ? 'bg-[#1E2430]' : ''}`}>
+        {/* Live Document Outline Sidebar */}
+        {showOutline && !focusMode && (
+          <aside className="no-print hidden lg:flex w-60 shrink-0 flex-col border-r border-[#D8DDE6] bg-white p-3">
+            <div className="flex items-center justify-between border-b border-[#EEF1F5] pb-2 text-xs font-semibold text-[#1E2430]">
+              <span>Навигация</span>
+              <button
+                type="button"
+                onClick={() => setShowOutline(false)}
+                aria-label="Скрыть навигацию"
+                className="rounded p-0.5 text-[#64748B] hover:bg-[#F3F4F6]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="mt-2 flex-1 overflow-y-auto space-y-1">
+              {headings.length === 0 ? (
+                <p className="text-[11px] text-[#64748B]">
+                  Добавьте заголовки H1–H3 для быстрой навигации по разделам.
+                </p>
+              ) : (
+                headings.map((h) => (
+                  <button
+                    key={`${h.index}-${h.text}`}
+                    type="button"
+                    onClick={() => scrollToHeading(h.index)}
+                    className={`block w-full truncate rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-[#EFF6FF] hover:text-[#185ABD] ${
+                      h.level === 1
+                        ? 'font-semibold text-[#1E2430]'
+                        : h.level === 2
+                          ? 'pl-4 text-[#334155]'
+                          : 'pl-6 text-[11px] text-[#525C6E]'
+                    }`}
+                  >
+                    {h.text}
+                  </button>
+                ))
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* Centered Authentic A4 Paper Canvas */}
+        <div ref={pageContainerRef} className="flex-1 overflow-y-auto px-3 py-5 sm:px-8 sm:py-7 pb-20 md:pb-7">
+          <div
+            className={`tz-print-sheet relative overflow-hidden mx-auto rounded-sm border border-[#D8DDE6] bg-white shadow-sm transition-all ${pageWidthClass} ${pagePaddingClass}`}
+            style={{
+              fontFamily,
+              fontSize: `${Math.round((fontSizePt * zoom) / 100)}px`,
+              lineHeight,
+            }}
+          >
+            {watermarkText && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden"
+              >
+                <span className="-rotate-35 text-5xl sm:text-7xl font-black tracking-widest text-[#185ABD]/[0.07] uppercase">
+                  {watermarkText}
+                </span>
+              </div>
+            )}
+
+            {showRuler && !focusMode && (
+              <div
+                aria-hidden="true"
+                className="no-print mb-4 flex items-center justify-between border-b border-[#E2E5EC] pb-1.5 font-mono text-[10px] text-[#94A3B8]"
+              >
+                <span>0</span>
+                <span>· 2 ·</span>
+                <span>· 4 ·</span>
+                <span>· 6 ·</span>
+                <span>· 8 ·</span>
+                <span>· 10 ·</span>
+                <span>· 12 ·</span>
+                <span>· 14 ·</span>
+                <span>18 см</span>
+              </div>
+            )}
+
+            {headerText && (
+              <div className="mb-4 border-b border-dashed border-[#E2E5EC] pb-2 text-[11px] text-[#64748B]">
+                {headerText}
+              </div>
+            )}
+
+            <div className={`relative z-10 ${columnsCount === 2 ? 'md:columns-2 md:gap-8' : ''}`}>
+              <EditorContent editor={editor} />
+            </div>
+
+            {footerText && (
+              <div className="mt-8 border-t border-dashed border-[#E2E5EC] pt-2 flex items-center justify-between text-[11px] text-[#64748B]">
+                <span>{footerText}</span>
+                <span className="font-mono tabular-nums">{new Date().toLocaleDateString('ru-RU')}</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Optional Time-Travel Version History & Line Diff Sidebar */}
+        {showVersions && !focusMode && (
+          <aside className="no-print w-80 shrink-0 border-l border-[#D8DDE6] bg-white p-4 flex flex-col gap-3">
+            <div className="flex items-center justify-between border-b border-[#EEF1F5] pb-2 text-xs font-semibold text-[#1E2430]">
+              <span>История версий и Diff</span>
+              <button
+                type="button"
+                onClick={() => setShowVersions(false)}
+                className="rounded p-0.5 text-[#64748B] hover:bg-[#F3F4F6]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleSaveSnapshot()}
+              className="w-full rounded bg-[#185ABD] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#144A9C]"
+            >
+              + Сохранить снимок сейчас
+            </button>
+            <div className="flex-1 overflow-y-auto space-y-2.5">
+              {snapshots.length === 0 ? (
+                <p className="text-[11px] text-[#64748B]">
+                  Нажмите Ctrl+S или кнопку выше, чтобы зафиксировать точку восстановления документа.
+                </p>
+              ) : (
+                snapshots.map((snap) => {
+                  const isComparing = diffSnapshotId === snap.id;
+                  const diffLines = isComparing
+                    ? computeLineDiff(snap.plainText, plainTextSnapshot).filter((l) => l.type !== 'same')
+                    : [];
+                  return (
+                    <div key={snap.id} className="rounded border border-[#CBD5E1] bg-[#F8FAFC] p-2.5 text-xs space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[#1E2430]">{snap.label}</span>
+                        <span className="font-mono text-[10px] text-[#64748B]">{snap.createdAt}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setDiffSnapshotId(isComparing ? null : snap.id)}
+                          className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-medium text-[#185ABD] hover:bg-[#EFF6FF]"
+                        >
+                          {isComparing ? 'Скрыть Diff' : 'Сравнить'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            editor.commands.setContent(snap.html);
+                            extractHeadingsFromEditor(editor);
+                            setPlainTextSnapshot(editor.getText());
+                            onNotify(`Восстановлена «${snap.label}».`);
+                          }}
+                          className="inline-flex items-center gap-1 rounded bg-white border border-[#CBD5E1] px-2 py-1 text-[11px] font-medium text-[#334155] hover:bg-[#F1F5F9]"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Откатить</span>
+                        </button>
+                      </div>
+                      {isComparing && (
+                        <div className="max-h-40 overflow-y-auto rounded border border-[#E2E5EC] bg-white p-1.5 font-mono text-[10px] space-y-0.5">
+                          {diffLines.length === 0 ? (
+                            <div className="text-[#64748B]">Изменений нет.</div>
+                          ) : (
+                            diffLines.slice(0, 20).map((d, i) => (
+                              <div
+                                key={i}
+                                className={
+                                  d.type === 'added'
+                                    ? 'bg-[#DCFCE7] text-[#166534] px-1'
+                                    : 'bg-[#FEE2E2] text-[#991B1B] px-1'
+                                }
+                              >
+                                {d.type === 'added' ? '+ ' : '- '}
+                                {d.text}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* Optional Review Comments Panel */}
+        {showComments && !focusMode && (
+          <aside className="no-print w-72 shrink-0 border-l border-[#D8DDE6] bg-white p-4 flex flex-col gap-3">
+            <div className="flex items-center justify-between border-b border-[#EEF1F5] pb-2 text-xs font-semibold text-[#1E2430]">
+              <span>Комментарии</span>
+              <button
+                type="button"
+                onClick={() => setShowComments(false)}
+                className="rounded p-0.5 text-[#64748B] hover:bg-[#F3F4F6]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={commentDraft}
+                onChange={(e) => setCommentDraft(e.target.value)}
+                placeholder="Замечание..."
+                className="flex-1 rounded border border-[#CBD5E1] px-2.5 py-1.5 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!commentDraft.trim()) return;
+                  setComments((prev) => [
+                    {
+                      id: `c-${Date.now()}`,
+                      author: 'Вы',
+                      text: commentDraft.trim(),
+                      createdAt: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+                      resolved: false,
+                    },
+                    ...prev,
+                  ]);
+                  setCommentDraft('');
+                }}
+                className="rounded bg-[#185ABD] px-2.5 py-1.5 text-xs font-semibold text-white"
+              >
+                +
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto space-y-2">
+              {comments.map((c) => (
+                <div
+                  key={c.id}
+                  className={`rounded border p-2.5 text-xs ${
+                    c.resolved ? 'border-[#E2E5EC] bg-[#F8FAFC] opacity-65' : 'border-[#CBD5E1] bg-white'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[11px] text-[#64748B]">
+                    <span className="font-semibold text-[#1E2430]">{c.author}</span>
+                    <span>{c.createdAt}</span>
+                  </div>
+                  <p className="mt-1 text-[#334155]">{c.text}</p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setComments((prev) =>
+                        prev.map((item) => (item.id === c.id ? { ...item, resolved: !item.resolved } : item))
+                      )
+                    }
+                    className="mt-1.5 text-[11px] font-medium text-[#185ABD] hover:underline"
+                  >
+                    {c.resolved ? 'Вернуть' : 'Решено'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* MS Word Bottom Status Bar with Word Goal Progress */}
+      <div className="no-print hidden md:flex items-center justify-between border-t border-[#D8DDE6] bg-[#F8FAFC] px-4 py-1.5 text-[11px] text-[#525C6E]">
+        <div className="flex items-center gap-3 font-mono tabular-nums">
+          <span>Слов: {stats.words}</span>
+          <span>·</span>
+          <span>Симв.: {stats.chars}</span>
+          <span>·</span>
+          <span>~{stats.readingMinutes} мин чтения</span>
+          <span>·</span>
+          <button
+            type="button"
+            onClick={() => setWordGoal((g) => (g === 300 ? 500 : g === 500 ? 1000 : 300))}
+            title="Нажмите, чтобы изменить цель по словам"
+            className="inline-flex items-center gap-1.5 hover:text-[#185ABD]"
+          >
+            <span>Цель: {Math.min(100, Math.round((stats.words / wordGoal) * 100))}% ({wordGoal})</span>
+            <span className="inline-block h-1.5 w-14 overflow-hidden rounded-full bg-[#CBD5E1]">
+              <span
+                className="block h-full bg-[#185ABD] transition-all"
+                style={{ width: `${Math.min(100, Math.round((stats.words / wordGoal) * 100))}%` }}
+              />
+            </span>
+          </button>
+          {watermarkText && (
+            <>
+              <span>·</span>
+              <span className="text-[#185ABD] font-semibold">Штамп: {watermarkText}</span>
+            </>
+          )}
+        </div>
+        <div className="flex items-center gap-3">
+          <span>Автосохранение: Локально · Версий: {snapshots.length}</span>
+          <span className="font-mono tabular-nums">{zoom}%</span>
+        </div>
+      </div>
+    </div>
+  );
+}

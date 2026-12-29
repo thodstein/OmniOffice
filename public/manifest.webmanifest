@@ -1,0 +1,11 @@
+{
+  "name": "OmniOffice — Гибридный MS Office для Омникора",
+  "short_name": "OmniOffice",
+  "description": "Единый гибридный офисный пакет в стиле MS Office для Windows и Android с синхронизацией в папку Google Диск / OmniOffice.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F3F4F6",
+  "theme_color": "#185ABD",
+  "lang": "ru",
+  "categories": ["productivity", "office", "utilities"]
+}

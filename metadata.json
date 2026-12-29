@@ -1,0 +1,6 @@
+{
+  "name": "OmniOffice — Интеграция MS Office в Омникор",
+  "description": "Рабочая студия в стиле MS Office для анализа ТЗ проекта Омникор на Google Диске, подбора open-source доноров с GitHub и формирования детального технического задания с управлением версиями.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
