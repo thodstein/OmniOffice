@@ -272,6 +272,9 @@ export function AiCopilotPanel({
   const [studioResearchQuery, setStudioResearchQuery] = useState(
     'Тренды производительности Rust + Tauri v2 для десктопных и мобильных приложений 2025-2026'
   );
+  const [studioMailMergeBrief, setStudioMailMergeBrief] = useState(
+    'Персональное коммерческое предложение и акт сверки с полями {{Имя}}, {{Компания}}, {{Сумма}}'
+  );
   const [useWebSearch, setUseWebSearch] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [ttsBusyId, setTtsBusyId] = useState<string | null>(null);
@@ -291,7 +294,7 @@ export function AiCopilotPanel({
       id: 'welcome-ai',
       role: 'assistant',
       providerLabel: 'Gemini Free Tier (стриминг · поиск · зрение · голос)',
-      text: 'Готов помочь в Word, Excel (450+ формул HyperFormula EN+RU) и PowerPoint. Доступны живой стриминг, Поиск в сети с источниками, Фото/Скан OCR (таблицы и документы по фото), голосовой ввод и нейронная озвучка. Откройте «ИИ-Студия (12)» для готовых сценариев!',
+      text: 'Готов помочь в Word, Excel (450+ формул HyperFormula EN+RU) и PowerPoint. Доступны живой стриминг, Поиск в сети с источниками, Фото/Скан OCR (таблицы и документы по фото), голосовой ввод и нейронная озвучка. Откройте «ИИ-Студия (14)» для готовых сценариев!',
     },
   ]);
 
@@ -784,7 +787,7 @@ export function AiCopilotPanel({
               : 'border-transparent opacity-70 hover:opacity-100'
           }`}
         >
-          ИИ-Студия (12)
+          ИИ-Студия (14)
         </button>
       </div>
 
@@ -1083,7 +1086,7 @@ export function AiCopilotPanel({
       {panelTab === 'studio' ? (
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
           <div className="text-[11px] opacity-80 leading-relaxed">
-            12 встроенных ИИ-инструментов OmniOffice (Word, Excel 450+, PowerPoint, Mermaid SmartArt и живой Веб-поиск Google). Результат вставляется в 1 клик.
+            14 встроенных ИИ-инструментов OmniOffice (Word, Mail Merge, Excel 450+ и ToolPak, PowerPoint, Mermaid SmartArt и живой Веб-поиск Google). Результат вставляется в 1 клик.
           </div>
 
           {/* 1. Word Tone & Style */}
@@ -1428,6 +1431,60 @@ export function AiCopilotPanel({
             >
               <Globe className="h-3.5 w-3.5" />
               <span>Найти факты и собрать справку</span>
+            </button>
+          </div>
+
+          {/* 13. Handlebars Mail Merge Template Generator */}
+          <div className={`rounded-md border p-2.5 space-y-2 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#CBD5E1] bg-[#F8FAFC]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">13. Авто-шаблон рассылки Mail Merge (Handlebars)</span>
+              <span className="font-mono text-[10px] font-semibold text-[#185ABD]">Word</span>
+            </div>
+            <input
+              type="text"
+              value={studioMailMergeBrief}
+              onChange={(e) => setStudioMailMergeBrief(e.target.value)}
+              aria-label="Описание шаблона рассылки Mail Merge"
+              className={`w-full rounded border px-2 py-1 text-[11px] ${darkChrome ? 'border-[#475569] bg-[#1E293B] text-white' : 'border-[#CBD5E1] bg-white'}`}
+            />
+            <button
+              type="button"
+              disabled={isLoading || !studioMailMergeBrief.trim()}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'word',
+                  'studio-mail-merge',
+                  `Создай профессиональный шаблон письма/документа для пакетной рассылки MS Word Mail Merge (Handlebars) по задаче: «${studioMailMergeBrief.trim()}». Обязательно используй теги {{Имя}}, {{Компания}}, {{Сумма}} и блок подписи. Верни чистый HTML (h1, p, ul).`,
+                  'word'
+                )
+              }
+              className="rounded bg-[#185ABD] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C] disabled:opacity-50"
+            >
+              Создать шаблон с тегами
+            </button>
+          </div>
+
+          {/* 14. Excel Statistical ToolPak Deep Dive + Formula */}
+          <div className={`rounded-md border p-2.5 space-y-1.5 ${darkChrome ? 'border-[#166534] bg-[#0F172A]' : 'border-[#BBF7D0] bg-[#F0FDF4]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">14. Статистический разбор + Регрессия (ToolPak ИИ)</span>
+              <span className="font-mono text-[10px] font-semibold text-[#107C41]">Excel</span>
+            </div>
+            <p className="text-[11px] opacity-75">Оценивает разброс, корреляцию План/Факт, скрытые выбросы и предлагает точную формулу расчёта риска.</p>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'excel',
+                  'studio-stats-toolpak',
+                  'Проведи статистический разбор текущей таблицы Excel: оцени среднее, медиану, разброс, корреляцию между столбцами План и Факт, выяви выбросы и риски бюджета. Первой строкой верни рабочую формулу Excel (например =CORREL(C2:C6,D2:D6) или =STDEV(C2:C6)), а ниже — краткие управленческие выводы.',
+                  'excel'
+                )
+              }
+              className="rounded bg-[#107C41] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535] disabled:opacity-50"
+            >
+              Выполнить стат-разбор
             </button>
           </div>
         </div>

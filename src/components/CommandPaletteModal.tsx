@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { safeEvalArithmetic } from '../utils/formulaEngine';
+import { fuzzySearchItems } from '../utils/excelStatsDonor';
 
 export interface CommandPaletteAction {
   id: string;
@@ -80,15 +81,22 @@ export function CommandPaletteModal({
     return searchDocuments(q).slice(0, 8);
   }, [query, searchDocuments]);
 
-  const filtered = useMemo(
-    () =>
-      actions.filter((a) => {
-        const q = query.trim().toLowerCase();
-        if (!q) return true;
-        return `${a.label} ${a.category}`.toLowerCase().includes(q);
-      }),
-    [actions, query]
-  );
+  const filtered = useMemo(() => {
+    const rawQ = query.trim();
+    if (!rawQ) return actions;
+    const q = rawQ.toLowerCase();
+    const exact = actions.filter((a) => `${a.label} ${a.category}`.toLowerCase().includes(q));
+    const fuzzy = fuzzySearchItems(actions, rawQ, ['label', 'category'], 0.42);
+    const seen = new Set<string>();
+    const merged: CommandPaletteAction[] = [];
+    for (const item of [...exact, ...fuzzy]) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }, [actions, query]);
 
   useEffect(() => {
     if (open) {

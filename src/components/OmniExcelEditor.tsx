@@ -44,6 +44,7 @@ import {
   TableProperties,
   Tag,
   Trash2,
+  TrendingUp,
   Undo2,
   Unlock,
   Upload,
@@ -74,11 +75,16 @@ import {
 } from '../utils/formulaEngine';
 import {
   buildSpreadsheetBlob,
-  parseCsvToGrid,
   parseXlsxBuffer,
   type ExcelSheetData,
   type SlideDocumentItem,
 } from '../utils/openXmlCodecs';
+import {
+  computeDescriptiveStats,
+  computeLinearRegressionReport,
+  fuzzySearchItems,
+} from '../utils/excelStatsDonor';
+import { parseCsvAuto } from '../utils/mailMergeDonor';
 
 export interface CellStyle {
   bold?: boolean;
@@ -366,6 +372,10 @@ export function OmniExcelEditor({
   const [goalTargetVal, setGoalTargetVal] = useState('250000');
   const [goalChangingCell, setGoalChangingCell] = useState('C3');
   const [goalResult, setGoalResult] = useState<GoalSeekResult | null>(null);
+  const [showStatsModal, setShowStatsModal] = useState(false);
+  const [statsColX, setStatsColX] = useState(2);
+  const [statsColY, setStatsColY] = useState(3);
+  const [statsExcludeTotals, setStatsExcludeTotals] = useState(true);
   const [cellNotes, setCellNotes] = useState<Record<string, string>>({});
   const [showNoteEditor, setShowNoteEditor] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
@@ -490,20 +500,73 @@ export function OmniExcelEditor({
   };
 
   const filteredFormulaCatalog = useMemo(() => {
-    const q = formulaSearch.trim().toLowerCase();
-    const mappedRu = RU_EXCEL_FUNCTION_ALIASES[formulaSearch.trim().toUpperCase()]?.toLowerCase();
-    return MERGED_EXCEL_FUNCTION_CATALOG.filter((fn) => {
-      if (formulaCategory !== 'Все' && fn.category !== formulaCategory) return false;
-      if (!q) return true;
-      return (
+    const byCategory =
+      formulaCategory === 'Все'
+        ? MERGED_EXCEL_FUNCTION_CATALOG
+        : MERGED_EXCEL_FUNCTION_CATALOG.filter((fn) => fn.category === formulaCategory);
+    const rawQ = formulaSearch.trim();
+    if (!rawQ) return byCategory;
+    const q = rawQ.toLowerCase();
+    const mappedRu = RU_EXCEL_FUNCTION_ALIASES[rawQ.toUpperCase()]?.toLowerCase();
+
+    const exactMatches = byCategory.filter(
+      (fn) =>
         fn.name.toLowerCase().includes(q) ||
         (fn.ruAlias ? fn.ruAlias.toLowerCase().includes(q) : false) ||
         (mappedRu ? fn.name.toLowerCase() === mappedRu : false) ||
         fn.description.toLowerCase().includes(q) ||
         fn.signature.toLowerCase().includes(q)
-      );
-    });
+    );
+
+    // Typo-tolerant Fuzzy Search powered by open-source Fuse.js
+    const fuzzyMatches = fuzzySearchItems(
+      byCategory,
+      rawQ,
+      ['name', 'ruAlias', 'signature', 'description'],
+      0.4
+    );
+
+    const seen = new Set<string>();
+    const combined: typeof byCategory = [];
+    for (const item of [...exactMatches, ...fuzzyMatches]) {
+      if (!seen.has(item.name)) {
+        seen.add(item.name);
+        combined.push(item);
+      }
+    }
+    return combined;
   }, [formulaSearch, formulaCategory]);
+
+  const analysisToolPak = useMemo(() => {
+    const extractNumericCol = (colIdx: number): number[] => {
+      const colL = colIndexToLetter(colIdx);
+      const nums: number[] = [];
+      for (let r = 2; r <= rows; r += 1) {
+        if (statsExcludeTotals) {
+          const labelA = (grid[`A${r}`] || '').trim().toLowerCase();
+          if (labelA.startsWith('итого') || labelA.startsWith('всего') || labelA.startsWith('total')) {
+            continue;
+          }
+        }
+        const raw = grid[`${colL}${r}`];
+        if (!raw || !raw.trim()) continue;
+        const evalText = evaluateCellValue(`${colL}${r}`, grid, new Set(), namedRanges);
+        const cleaned = evalText.replace(/\s+/g, '').replace('%', '').replace(',', '.');
+        const n = Number(cleaned);
+        if (Number.isFinite(n)) nums.push(n);
+      }
+      return nums;
+    };
+
+    const xNums = extractNumericCol(statsColX);
+    const yNums = extractNumericCol(statsColY);
+    return {
+      xNums,
+      yNums,
+      statsX: computeDescriptiveStats(xNums),
+      regression: computeLinearRegressionReport(xNums, yNums),
+    };
+  }, [grid, namedRanges, rows, statsColX, statsColY, statsExcludeTotals]);
 
   // Keyboard shortcuts: Ctrl+H Find & Replace, Ctrl+` Show Formulas
   useEffect(() => {
@@ -1343,12 +1406,23 @@ export function OmniExcelEditor({
         setTitle(file.name);
         onNotify(`Открыта книга «${file.name}» через SheetJS (${parsed.length} лист.).`);
       } else {
-        const csvGrid = parseCsvToGrid(await file.text());
+        const parsedCsv = parseCsvAuto(await file.text());
+        const csvGrid: CellGrid = {};
+        parsedCsv.gridRows.forEach((rowCells, rIdx) => {
+          rowCells.forEach((val, cIdx) => {
+            if (val !== '') {
+              csvGrid[`${colIndexToLetter(cIdx)}${rIdx + 1}`] = val;
+            }
+          });
+        });
         const sheetId = `csv-${Date.now()}`;
         setSheets([{ id: sheetId, name: 'CSV', grid: csvGrid }]);
         setActiveSheetId(sheetId);
-        setTitle(file.name.replace(/\.csv$/i, '.xlsx'));
-        onNotify(`Импортирован CSV «${file.name}».`);
+        setTitle(file.name.replace(/\.(csv|tsv)$/i, '.xlsx'));
+        const delimLabel = parsedCsv.delimiter === '\t' ? 'TAB' : `«${parsedCsv.delimiter}»`;
+        onNotify(
+          `Импортирован CSV/TSV «${file.name}» через PapaParse (${parsedCsv.gridRows.length} стр., разделитель ${delimLabel}).`
+        );
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Не удалось открыть таблицу.');
@@ -1427,7 +1501,7 @@ export function OmniExcelEditor({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".xlsx,.xls,.ods,.csv"
+        accept=".xlsx,.xls,.ods,.csv,.tsv"
         onChange={(e) => void handleImportWorkbook(e)}
         className="hidden"
       />
@@ -1997,6 +2071,14 @@ export function OmniExcelEditor({
             >
               <Crosshair className="h-3.5 w-3.5 text-[#107C41]" />
               <span>Подбор параметра</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowStatsModal(true)}
+              className="inline-flex items-center gap-1 rounded border border-[#107C41]/40 bg-[#ECFDF5] px-2.5 py-1.5 font-semibold text-[#107C41] hover:bg-[#D1FAE5]"
+            >
+              <TrendingUp className="h-3.5 w-3.5" />
+              <span>Пакет анализа (Статистика)</span>
             </button>
             <button
               type="button"
@@ -3410,6 +3492,271 @@ export function OmniExcelEditor({
                   </button>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Analysis ToolPak (simple-statistics) Modal */}
+      {showStatsModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Пакет анализа данных (Analysis ToolPak)"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowStatsModal(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setShowStatsModal(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+        >
+          <div className="w-full max-w-2xl overflow-hidden rounded-lg border border-[#CBD5E1] bg-white text-[#1E2430] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#ECFDF5] px-4 py-3">
+              <div className="flex items-center gap-2">
+                <TrendingUp className="h-4 w-4 text-[#107C41]" />
+                <div>
+                  <h2 className="text-sm font-bold text-[#107C41]">
+                    Пакет анализа данных (Analysis ToolPak · simple-statistics)
+                  </h2>
+                  <p className="text-[11px] text-[#475569]">
+                    Описательная статистика, квартили, выбросы Z-score и линейная регрессия (R²)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStatsModal(false)}
+                aria-label="Закрыть пакет анализа"
+                className="rounded p-1 hover:bg-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="max-h-[75vh] space-y-4 overflow-y-auto p-4 text-xs">
+              <div className="flex flex-wrap items-end gap-3 rounded border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <label className="space-y-1">
+                  <span className="block font-semibold text-[#334155]">Столбец X (основной)</span>
+                  <select
+                    value={statsColX}
+                    onChange={(e) => setStatsColX(Number(e.target.value))}
+                    className="rounded border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs"
+                  >
+                    {Array.from({ length: Math.min(cols, 12) }, (_, cIdx) => {
+                      const colL = colIndexToLetter(cIdx);
+                      const headerText = grid[`${colL}1`] || `Столбец ${colL}`;
+                      return (
+                        <option key={colL} value={cIdx}>
+                          {colL}: {headerText}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="block font-semibold text-[#334155]">Столбец Y (для регрессии)</span>
+                  <select
+                    value={statsColY}
+                    onChange={(e) => setStatsColY(Number(e.target.value))}
+                    className="rounded border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs"
+                  >
+                    {Array.from({ length: Math.min(cols, 12) }, (_, cIdx) => {
+                      const colL = colIndexToLetter(cIdx);
+                      const headerText = grid[`${colL}1`] || `Столбец ${colL}`;
+                      return (
+                        <option key={colL} value={cIdx}>
+                          {colL}: {headerText}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+
+                <label className="inline-flex cursor-pointer items-center gap-1.5 pb-1.5 text-[11px] font-medium text-[#334155]">
+                  <input
+                    type="checkbox"
+                    checked={statsExcludeTotals}
+                    onChange={(e) => setStatsExcludeTotals(e.target.checked)}
+                    className="rounded border-[#CBD5E1]"
+                  />
+                  <span>Исключить строки «Итого»</span>
+                </label>
+              </div>
+
+              {analysisToolPak.statsX.count === 0 ? (
+                <div className="rounded border border-amber-200 bg-amber-50 p-3 text-amber-800">
+                  В выбранном столбце {colIndexToLetter(statsColX)} не найдено числовых данных для анализа. Выберите столбец с числами (например, C или D).
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[#475569]">
+                      Описательная статистика — столбец {colIndexToLetter(statsColX)} (
+                      {grid[`${colIndexToLetter(statsColX)}1`] || colIndexToLetter(statsColX)})
+                    </h3>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {[
+                        ['Количество (N)', String(analysisToolPak.statsX.count)],
+                        ['Сумма', analysisToolPak.statsX.sum.toLocaleString('ru-RU')],
+                        ['Среднее (Mean)', analysisToolPak.statsX.mean.toLocaleString('ru-RU')],
+                        ['Медиана', analysisToolPak.statsX.median.toLocaleString('ru-RU')],
+                        ['Минимум', analysisToolPak.statsX.min.toLocaleString('ru-RU')],
+                        ['Максимум', analysisToolPak.statsX.max.toLocaleString('ru-RU')],
+                        ['Размах (Range)', analysisToolPak.statsX.range.toLocaleString('ru-RU')],
+                        ['Ст. отклонение (σ)', analysisToolPak.statsX.stdDev.toLocaleString('ru-RU')],
+                        ['Дисперсия (s²)', analysisToolPak.statsX.variance.toLocaleString('ru-RU')],
+                        ['Квартиль Q1 (25%)', analysisToolPak.statsX.q1.toLocaleString('ru-RU')],
+                        ['Квартиль Q3 (75%)', analysisToolPak.statsX.q3.toLocaleString('ru-RU')],
+                        ['IQR (Q3 − Q1)', analysisToolPak.statsX.iqr.toLocaleString('ru-RU')],
+                      ].map(([label, val]) => (
+                        <div key={label} className="rounded border border-[#E2E8F0] bg-white px-2.5 py-2">
+                          <div className="text-[10px] text-[#64748B]">{label}</div>
+                          <div className="mt-0.5 font-mono text-xs font-bold text-[#1E2430]">{val}</div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-[#475569]">
+                      <span>
+                        Асимметрия (Skewness):{' '}
+                        <strong className="font-mono text-[#1E2430]">
+                          {analysisToolPak.statsX.skewness !== null ? analysisToolPak.statsX.skewness : 'н/д'}
+                        </strong>
+                      </span>
+                      <span>
+                        Выбросы (|Z| ≥ 1.5):{' '}
+                        <strong className="font-mono text-[#1E2430]">
+                          {analysisToolPak.statsX.outliers.length === 0
+                            ? 'не обнаружены'
+                            : analysisToolPak.statsX.outliers
+                                .map((o) => `${o.value.toLocaleString('ru-RU')} (z=${o.zScore})`)
+                                .join(', ')}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  {analysisToolPak.regression && (
+                    <div className="rounded border border-[#107C41]/30 bg-[#ECFDF5]/60 p-3">
+                      <h3 className="mb-1.5 text-xs font-bold text-[#107C41]">
+                        Линейная регрессия и корреляция ({colIndexToLetter(statsColX)} →{' '}
+                        {colIndexToLetter(statsColY)})
+                      </h3>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="rounded bg-white px-2.5 py-2 border border-[#D1FAE5]">
+                          <div className="text-[10px] text-[#64748B]">Уравнение тренда</div>
+                          <div className="font-mono text-xs font-bold text-[#107C41]">
+                            {analysisToolPak.regression.equationText}
+                          </div>
+                        </div>
+                        <div className="rounded bg-white px-2.5 py-2 border border-[#D1FAE5]">
+                          <div className="text-[10px] text-[#64748B]">Достоверность аппроксимации (R²)</div>
+                          <div className="font-mono text-xs font-bold text-[#1E2430]">
+                            R² = {analysisToolPak.regression.rSquared} · Корреляция r ={' '}
+                            {analysisToolPak.regression.correlation}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="mt-2 text-[11px] text-[#334155]">
+                        Прогноз следующего значения Y:{' '}
+                        <strong className="font-mono text-[#107C41]">
+                          {analysisToolPak.regression.predictNext.toLocaleString('ru-RU')}
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E8F0] pt-3">
+                {onAskAiAboutCell && analysisToolPak.statsX.count > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const st = analysisToolPak.statsX;
+                      const reg = analysisToolPak.regression;
+                      const colXName = grid[`${colIndexToLetter(statsColX)}1`] || colIndexToLetter(statsColX);
+                      const colYName = grid[`${colIndexToLetter(statsColY)}1`] || colIndexToLetter(statsColY);
+                      const summaryPrompt = `Проанализируй статистику столбца «${colXName}»: N=${st.count}, Сумма=${st.sum}, Среднее=${st.mean}, Медиана=${st.median}, Мин=${st.min}, Макс=${st.max}, Ст.отклонение=${st.stdDev}, Q1=${st.q1}, Q3=${st.q3}, Выбросы=${st.outliers.length}.${
+                        reg
+                          ? ` Линейная регрессия ${colXName} → ${colYName}: ${reg.equationText}, R²=${reg.rSquared}, r=${reg.correlation}, прогноз=${reg.predictNext}.`
+                          : ''
+                      } Дай краткие бизнес-выводы и рекомендации.`;
+                      onAskAiAboutCell(summaryPrompt);
+                      setShowStatsModal(false);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded border border-[#185ABD]/40 bg-[#EFF6FF] px-3 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE]"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Анализ ИИ</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={analysisToolPak.statsX.count === 0}
+                  onClick={() => {
+                    const st = analysisToolPak.statsX;
+                    const reg = analysisToolPak.regression;
+                    const colXL = colIndexToLetter(statsColX);
+                    const colYL = colIndexToLetter(statsColY);
+                    const reportGrid: CellGrid = {
+                      A1: 'Показатель (Analysis ToolPak)',
+                      B1: `Значение (${grid[`${colXL}1`] || colXL})`,
+                      A2: 'Количество (N)',
+                      B2: String(st.count),
+                      A3: 'Сумма',
+                      B3: String(st.sum),
+                      A4: 'Среднее арифметическое',
+                      B4: String(st.mean),
+                      A5: 'Медиана',
+                      B5: String(st.median),
+                      A6: 'Минимум',
+                      B6: String(st.min),
+                      A7: 'Максимум',
+                      B7: String(st.max),
+                      A8: 'Размах (Max − Min)',
+                      B8: String(st.range),
+                      A9: 'Стандартное отклонение (σ)',
+                      B9: String(st.stdDev),
+                      A10: 'Дисперсия (s²)',
+                      B10: String(st.variance),
+                      A11: 'Квартиль Q1 (25%)',
+                      B11: String(st.q1),
+                      A12: 'Квартиль Q3 (75%)',
+                      B12: String(st.q3),
+                      A13: 'Межквартильный размах (IQR)',
+                      B13: String(st.iqr),
+                      A14: 'Асимметрия (Skewness)',
+                      B14: st.skewness !== null ? String(st.skewness) : 'н/д',
+                      A15: 'Выбросов (|Z| ≥ 1.5)',
+                      B15: String(st.outliers.length),
+                    };
+                    if (reg) {
+                      reportGrid.A17 = `Линейная регрессия (${colXL} → ${colYL})`;
+                      reportGrid.B17 = reg.equationText;
+                      reportGrid.A18 = 'Коэффициент детерминации (R²)';
+                      reportGrid.B18 = String(reg.rSquared);
+                      reportGrid.A19 = 'Корреляция Пирсона (r)';
+                      reportGrid.B19 = String(reg.correlation);
+                      reportGrid.A20 = 'Прогноз следующего Y';
+                      reportGrid.B20 = String(reg.predictNext);
+                    }
+                    const newSheetId = `stats-${Date.now()}`;
+                    setSheets((prev) => [
+                      ...prev,
+                      { id: newSheetId, name: 'Статистика', grid: reportGrid },
+                    ]);
+                    setActiveSheetId(newSheetId);
+                    setShowStatsModal(false);
+                    onNotify('Отчёт «Пакет анализа (Статистика)» выгружен на новый лист.');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded bg-[#107C41] px-3 py-1.5 font-semibold text-white hover:bg-[#0D6534] disabled:opacity-50"
+                >
+                  <Table2 className="h-3.5 w-3.5" />
+                  <span>Выгрузить отчёт на новый лист</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

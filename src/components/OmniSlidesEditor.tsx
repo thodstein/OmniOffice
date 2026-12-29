@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ArrowUp,
   BarChart3,
+  Barcode,
   ClipboardCopy,
   Clock,
   Columns2,
@@ -57,6 +58,8 @@ import {
 import { buildProPptxBlob } from '../utils/pptxDonorCodec';
 import { buildSlidesHtmlHandout } from '../utils/wordAnalytics';
 import { generateQrCodeDataUrl } from '../utils/wordDiffDonor';
+import { buildSlidesPdfBlob } from '../utils/pdfReaderDonor';
+import { generateBarcodeDataUrl, type BarcodeFormatType } from '../utils/mailMergeDonor';
 
 export interface SlidesDeckState {
   title: string;
@@ -518,6 +521,9 @@ export function OmniSlidesEditor({
   const [slideMermaidCode, setSlideMermaidCode] = useState(MERMAID_SMARTART_PRESETS[0].code);
   const [showSlideQr, setShowSlideQr] = useState(false);
   const [slideQrText, setSlideQrText] = useState('https://omnioffice.app');
+  const [showSlideBarcode, setShowSlideBarcode] = useState(false);
+  const [slideBarcodeValue, setSlideBarcodeValue] = useState('OMNIOFFICE-2026');
+  const [slideBarcodeFormat, setSlideBarcodeFormat] = useState<BarcodeFormatType>('CODE128');
   const [isSlideTtsBusy, setIsSlideTtsBusy] = useState(false);
   const [slideTtsUrl, setSlideTtsUrl] = useState<string | null>(null);
 
@@ -758,6 +764,47 @@ export function OmniSlidesEditor({
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Ошибка экспорта .pptx.');
+    }
+  };
+
+  const handleExportSlidesPdf = async () => {
+    try {
+      const blob = await buildSlidesPdfBlob(docTitle.trim() || 'Презентация', slides, {
+        accentHex: theme.accentHex,
+        footerText: slideFooter.trim() || docTitle,
+        showSlideNumbers,
+      });
+      const fname = `${docTitle.trim() || 'Презентация'}.pdf`;
+      if (isNativeTauriRuntime()) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const savedPath = await saveNativeDocument(fname, bytes);
+        onNotify(`PDF 16:9 сохранён через Rust-ядро: ${savedPath}`);
+      } else {
+        downloadBlob(blob, fname);
+        onNotify(`Презентация «${fname}» экспортирована в бинарный 16:9 PDF (pdf-lib).`);
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Ошибка экспорта в PDF.');
+    }
+  };
+
+  const handleInsertBarcodeOnSlide = () => {
+    const clean = slideBarcodeValue.trim();
+    if (!clean) {
+      onNotify('Введите код для генерации штрихкода.');
+      return;
+    }
+    try {
+      const dataUrl = generateBarcodeDataUrl(clean, slideBarcodeFormat);
+      updateActiveSlide({ imageDataUrl: dataUrl });
+      setShowSlideBarcode(false);
+      onNotify(`Штрихкод ${slideBarcodeFormat} (${clean}) вставлен на слайд №${safeIndex + 1}.`);
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? `Ошибка штрихкода (${slideBarcodeFormat}): ${err.message}`
+          : 'Не удалось сгенерировать штрихкод. Проверьте формат значения.'
+      );
     }
   };
 
@@ -1249,6 +1296,14 @@ export function OmniSlidesEditor({
               </button>
               <button
                 type="button"
+                onClick={() => void handleExportSlidesPdf()}
+                className="inline-flex items-center gap-1.5 rounded border border-[#C43E1C]/40 bg-[#FFF7ED] px-2.5 py-1.5 font-semibold text-[#C43E1C] hover:bg-[#FFEDD5]"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>Скачать .pdf (16:9)</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleExportHandout}
                 className="inline-flex items-center gap-1.5 rounded border border-[#D8DDE6] bg-white px-2.5 py-1.5 font-medium hover:bg-[#F1F5F9]"
               >
@@ -1447,6 +1502,7 @@ export function OmniSlidesEditor({
                 onClick={() => {
                   setShowSlideQr((v) => !v);
                   setShowSlideSmartArt(false);
+                  setShowSlideBarcode(false);
                 }}
                 aria-pressed={showSlideQr}
                 className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 font-medium ${
@@ -1457,6 +1513,23 @@ export function OmniSlidesEditor({
               >
                 <QrCode className="h-3.5 w-3.5 text-[#C43E1C]" />
                 <span>QR-код</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSlideBarcode((v) => !v);
+                  setShowSlideQr(false);
+                  setShowSlideSmartArt(false);
+                }}
+                aria-pressed={showSlideBarcode}
+                className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 font-medium ${
+                  showSlideBarcode
+                    ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C]'
+                    : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                }`}
+              >
+                <Barcode className="h-3.5 w-3.5 text-[#C43E1C]" />
+                <span>Штрихкод</span>
               </button>
               {onAskAiForDeck && (
                 <button
@@ -1856,6 +1929,44 @@ export function OmniSlidesEditor({
             <button
               type="button"
               onClick={() => setShowSlideQr(false)}
+              className="rounded border border-[#D8DDE6] bg-white p-1 text-[#475569]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Inline Barcode Generator (JsBarcode) for Slides */}
+        {showSlideBarcode && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-[#E5E7EB] bg-[#FFF7ED]/70 px-3 py-2 text-xs">
+            <span className="font-semibold text-[#C43E1C]">Штрихкод (JsBarcode):</span>
+            <select
+              value={slideBarcodeFormat}
+              onChange={(e) => setSlideBarcodeFormat(e.target.value as BarcodeFormatType)}
+              className="rounded border border-[#D8DDE6] bg-white px-2 py-1 text-xs"
+            >
+              <option value="CODE128">CODE128</option>
+              <option value="EAN13">EAN13 (12–13 цифр)</option>
+              <option value="CODE39">CODE39</option>
+              <option value="ITF14">ITF14 (14 цифр)</option>
+            </select>
+            <input
+              type="text"
+              value={slideBarcodeValue}
+              onChange={(e) => setSlideBarcodeValue(e.target.value)}
+              placeholder="Артикул, SKU или код товара..."
+              className="min-w-[200px] flex-1 rounded border border-[#D8DDE6] bg-white px-2.5 py-1 font-mono text-xs"
+            />
+            <button
+              type="button"
+              onClick={handleInsertBarcodeOnSlide}
+              className="rounded bg-[#C43E1C] px-3 py-1 font-semibold text-white hover:bg-[#A33315]"
+            >
+              Вставить на слайд
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSlideBarcode(false)}
               className="rounded border border-[#D8DDE6] bg-white p-1 text-[#475569]"
             >
               <X className="h-3.5 w-3.5" />

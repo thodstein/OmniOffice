@@ -30,6 +30,8 @@ import {
 } from '../services/nativeBridge';
 import type { DriveFileItem } from '../types/office';
 import { mergePdfBuffers } from '../utils/pdfDonorEngine';
+import { extractPdfTextToWordHtml } from '../utils/pdfReaderDonor';
+import { buildRichDocxBlob } from '../utils/richDocxCodec';
 
 interface NativeFilesHubViewProps {
   onOpenNativeBytes: (fileName: string, bytes: Uint8Array) => void;
@@ -77,7 +79,32 @@ export function NativeFilesHubView({
   const [pdfWatermark, setPdfWatermark] = useState('OMNIOFFICE');
   const [pdfAddNumbers, setPdfAddNumbers] = useState(true);
   const [isMergingPdf, setIsMergingPdf] = useState(false);
+  const [isConvertingPdfToWord, setIsConvertingPdfToWord] = useState(false);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfToWordInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleConvertPdfToWord = async (file: File) => {
+    setIsConvertingPdfToWord(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const extracted = await extractPdfTextToWordHtml(buf, file.name);
+      const docxBlob = await buildRichDocxBlob(
+        file.name.replace(/\.pdf$/i, ''),
+        extracted.richHtml
+      );
+      const bytes = new Uint8Array(await docxBlob.arrayBuffer());
+      const outName = file.name.replace(/\.pdf$/i, '.docx');
+      onOpenNativeBytes(outName, bytes);
+      onBackToOffice();
+      onNotify(
+        `PDF «${file.name}» (${extracted.pageCount} стр.) распознан через Mozilla PDF.js и открыт в OmniWord.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Не удалось извлечь текст из PDF.');
+    } finally {
+      setIsConvertingPdfToWord(false);
+    }
+  };
 
   const handleMergePdfStudio = async () => {
     if (pdfFiles.length === 0) {
@@ -282,7 +309,7 @@ export function NativeFilesHubView({
 
       {/* Section 2: Native Local Disk Files (Rust FS) */}
       <section className="rounded-lg border border-[#D8DDE6] bg-white p-6 space-y-4">
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2">
             <HardDrive className="h-4 w-4 text-[#185ABD]" aria-hidden="true" />
             <h2 className="font-display text-base font-semibold text-[#1E2430]">
@@ -547,6 +574,17 @@ export function NativeFilesHubView({
             e.target.value = '';
           }}
         />
+        <input
+          ref={pdfToWordInputRef}
+          type="file"
+          accept=".pdf,application/pdf"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void handleConvertPdfToWord(f);
+            e.target.value = '';
+          }}
+        />
         <div className="flex flex-wrap items-center gap-2.5 text-xs">
           <button
             type="button"
@@ -556,13 +594,22 @@ export function NativeFilesHubView({
             <FileCheck2 className="h-3.5 w-3.5 text-[#185ABD]" aria-hidden="true" />
             <span>Выбрать PDF-файлы ({pdfFiles.length})</span>
           </button>
+          <button
+            type="button"
+            disabled={isConvertingPdfToWord}
+            onClick={() => pdfToWordInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#185ABD] bg-[#EFF6FF] px-3 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE] disabled:opacity-50"
+          >
+            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{isConvertingPdfToWord ? 'Извлечение PDF.js...' : 'Открыть PDF в Word (PDF.js)'}</span>
+          </button>
           <input
             type="text"
             value={pdfWatermark}
             onChange={(e) => setPdfWatermark(e.target.value)}
             placeholder="Водяной знак (напр. CONFIDENTIAL)"
             aria-label="Текст водяного знака PDF"
-            className="w-56 rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#1E2430] focus:border-[#C43E1C] focus:outline-none"
+            className="w-full sm:w-56 rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#1E2430] focus:border-[#C43E1C] focus:outline-none"
           />
           <label className="inline-flex items-center gap-1.5 text-xs text-[#334155] cursor-pointer">
             <input
@@ -615,7 +662,7 @@ export function NativeFilesHubView({
             Интегрированные Open-Source доноры (ядро OmniOffice)
           </h2>
           <span className="font-mono text-[11px] font-semibold text-[#185ABD]">
-            13 промышленных движков
+            20 промышленных движков
           </span>
         </div>
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 text-xs">
@@ -631,6 +678,46 @@ export function NativeFilesHubView({
               desc: 'Чтение и экспорт многолистовых книг MS Excel 97–365 и LibreOffice Calc (.ods) с сохранением формул.',
             },
             {
+              name: 'simple-statistics',
+              role: 'Excel · Пакет анализа (ToolPak)',
+              desc: 'Описательная статистика (Mean, Median, σ, Q1/Q3/IQR, выбросы Z-score) и линейная регрессия (R², корреляция r).',
+            },
+            {
+              name: 'PapaParse',
+              role: 'Excel + Word · RFC-4180 CSV/TSV',
+              desc: 'Автоопределение разделителя (; , TAB |) для мгновенного импорта таблиц из 1С/Excel и баз получателей Mail Merge.',
+            },
+            {
+              name: 'Mozilla PDF.js (pdfjs-dist)',
+              role: 'Word + PDF-Студия · Импорт PDF',
+              desc: 'Постраничное извлечение текста из любых бинарных .pdf файлов прямо в редактируемый документ OmniWord.',
+            },
+            {
+              name: 'pdf-lib',
+              role: 'Word + Slides + PDF-Студия · .pdf',
+              desc: 'Экспорт Word (A4) и PowerPoint (16:9) в настоящий бинарный .pdf + склейка PDF, водяные знаки и нумерация.',
+            },
+            {
+              name: 'Handlebars',
+              role: 'Word · Пакетная рассылка Mail Merge',
+              desc: 'Шаблонизатор {{Поле}} с пакетной генерацией индивидуальных .docx договоров и писем в одном .zip архиве.',
+            },
+            {
+              name: 'Signature Pad',
+              role: 'Word · Рукописная подпись пером',
+              desc: 'Плавные кривые Безье для живой подписи договоров мышью или пальцем (синие/чёрные/красные чернила → PNG).',
+            },
+            {
+              name: 'JsBarcode',
+              role: 'Word + Slides · Штрихкоды',
+              desc: 'Генерация товарных и складских штрихкодов CODE128, EAN13, CODE39 и ITF14 прямо в документ или на слайд.',
+            },
+            {
+              name: 'Fuse.js',
+              role: 'Ctrl+K + Excel · Нечёткий поиск',
+              desc: 'Мгновенный поиск команд и 450+ формул с защитой от опечаток на русском и английском языках.',
+            },
+            {
               name: 'Chart.js',
               role: 'Excel · 6 типов Pro-графиков',
               desc: 'Интерактивные диаграммы План/Факт (Столбцы, Линия, Круговая, Кольцо, Радар, Полярная), экспорт PNG и 1-клик на слайд.',
@@ -639,11 +726,6 @@ export function NativeFilesHubView({
               name: 'Mermaid.js',
               role: 'Word + Slides + ИИ · SmartArt',
               desc: 'Блок-схемы, диаграммы Ганта, оргструктуры, mindmap и sequence-схемы с живым предпросмотром и экспортом PNG 2x.',
-            },
-            {
-              name: 'pdf-lib',
-              role: 'Word + PDF-Студия · бинарный .pdf',
-              desc: 'Экспорт документов Word в настоящий A4 .pdf (с кириллицей) и PDF-Студия для склейки, водяных знаков и нумерации.',
             },
             {
               name: 'diff (jsdiff Redline)',

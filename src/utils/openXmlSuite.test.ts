@@ -684,5 +684,100 @@ test('6 new donor engines: pdf-lib native PDF + merge, diff Redline, marked/turn
   assert.ok(mermaid && mermaid.includes('flowchart TD') && mermaid.includes('Старт'));
 });
 
+test('Wave 4 open-source donors: PapaParse, Handlebars Mail Merge ZIP, JsBarcode, simple-statistics ToolPak, Fuse.js, 16:9 Slides PDF & Mozilla PDF.js round-trip', async () => {
+  const {
+    parseCsvAuto,
+    renderMailMergeDocument,
+    buildMailMergeZipBlob,
+    generateBarcodeDataUrl,
+  } = await import('./mailMergeDonor');
+  const {
+    computeDescriptiveStats,
+    computeLinearRegressionReport,
+    fuzzySearchItems,
+  } = await import('./excelStatsDonor');
+  const { buildSlidesPdfBlob, extractPdfTextToWordHtml } = await import('./pdfReaderDonor');
+  const { MERGED_EXCEL_FUNCTION_CATALOG } = await import('./formulaEngine');
 
+  // 1. PapaParse auto-delimiter CSV (semicolon Russian Excel + comma)
+  const csvRu = parseCsvAuto('Имя;Компания;Сумма\nИван Петров;ООО "Вектор";150000\nАнна Смирнова;АО Альфа;240000');
+  assert.equal(csvRu.delimiter, ';');
+  assert.equal(csvRu.headers.length, 3);
+  assert.equal(csvRu.records.length, 2);
+  assert.equal(csvRu.records[0]['Компания'], 'ООО "Вектор"');
 
+  const csvEn = parseCsvAuto('Name,City\nAlex,Moscow\nOlga,Kazan');
+  assert.equal(csvEn.delimiter, ',');
+  assert.equal(csvEn.records[1].City, 'Kazan');
+
+  // 2. Handlebars Mail Merge rendering + batch .docx ZIP archive
+  const tpl = '<h1>Договор для {{Компания}}</h1><p>Уважаемый(ая) {{Имя}}, сумма {{Сумма}} ₽.</p>';
+  const rendered = renderMailMergeDocument(tpl, csvRu.records[0]);
+  assert.ok(rendered.includes('Иван Петров') && rendered.includes('150000'));
+
+  const mergeZip = await buildMailMergeZipBlob('Договор', tpl, csvRu.records);
+  assert.equal(mergeZip.count, 2);
+  const zipBytes = new Uint8Array(await mergeZip.blob.arrayBuffer());
+  assert.equal(zipBytes[0], 0x50, 'Mail Merge ZIP must start with PK magic P');
+  assert.equal(zipBytes[1], 0x4b, 'Mail Merge ZIP must start with PK magic K');
+  assert.ok(zipBytes.length > 2000, 'Batch DOCX ZIP archive should be non-trivial');
+
+  // 3. JsBarcode generator
+  const barcodeUrl = generateBarcodeDataUrl('OMNIOFFICE-2026', 'CODE128');
+  assert.ok(
+    barcodeUrl.startsWith('data:image/svg+xml') || barcodeUrl.startsWith('data:image/png'),
+    'Barcode must be an image Data URL'
+  );
+
+  // 4. simple-statistics Analysis ToolPak (Descriptive Stats + Outliers + Linear Regression)
+  const stats = computeDescriptiveStats([10, 12, 11, 13, 12, 95]);
+  assert.equal(stats.count, 6);
+  assert.equal(stats.min, 10);
+  assert.equal(stats.max, 95);
+  assert.equal(stats.median, 12);
+  assert.ok(stats.stdDev > 30, 'StdDev should reflect large outlier');
+  assert.ok(stats.iqr >= 1, 'IQR should be positive');
+  assert.ok(
+    stats.outliers.some((o) => o.value === 95),
+    'Z-score outlier detector should flag 95'
+  );
+
+  const reg = computeLinearRegressionReport([1, 2, 3, 4], [5, 7, 9, 11]);
+  assert.ok(reg !== null);
+  assert.equal(reg.slope, 2);
+  assert.equal(reg.intercept, 3);
+  assert.equal(reg.rSquared, 1);
+  assert.equal(reg.correlation, 1);
+  assert.equal(reg.predictNext, 13);
+
+  // 5. Fuse.js typo-tolerant fuzzy search over 450+ Excel formulas
+  const fuzzyHits = fuzzySearchItems(
+    MERGED_EXCEL_FUNCTION_CATALOG,
+    'сумесли',
+    ['name', 'ruAlias', 'signature', 'description'],
+    0.42
+  );
+  assert.ok(
+    fuzzyHits.some((fn) => fn.name === 'SUMIF' || fn.name === 'SUMIFS'),
+    'Fuse.js should match SUMIF/SUMIFS for misspelled Russian query "сумесли"'
+  );
+
+  // 6. PowerPoint 16:9 native binary PDF export (pdf-lib) + Mozilla PDF.js text extraction round-trip
+  const slidesPdf = await buildSlidesPdfBlob('OmniSlides Architecture', [
+    { id: 's1', title: 'OmniSlides PDF Export', subtitle: '16:9 Vector Deck', body: 'Slide one content line.' },
+    { id: 's2', title: 'Financial Forecast', subtitle: 'Quarter Q4', body: 'Revenue growth plus 28 percent.' },
+  ]);
+  const slidesPdfBuf = await slidesPdf.arrayBuffer();
+  const slidesPdfBytes = new Uint8Array(slidesPdfBuf);
+  assert.equal(new TextDecoder().decode(slidesPdfBytes.slice(0, 5)), '%PDF-');
+
+  const extracted = await extractPdfTextToWordHtml(slidesPdfBuf, 'OmniSlides_Deck.pdf');
+  assert.equal(extracted.pageCount, 2, 'PDF.js should detect 2 slides in generated 16:9 PDF');
+  assert.ok(
+    extracted.plainText.includes('OmniSlides PDF Export') &&
+      extracted.plainText.includes('Financial Forecast'),
+    `PDF.js extracted text should include both slide titles, got: ${extracted.plainText}`
+  );
+  assert.ok(extracted.richHtml.includes('<h1>OmniSlides_Deck</h1>'));
+  assert.ok(extracted.richHtml.includes('<h2>Страница 2</h2>'));
+});

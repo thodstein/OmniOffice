@@ -289,16 +289,20 @@ export function buildMergedExcelFunctionCatalog(
   baseCatalog: ExcelFunctionDoc[],
   ruAliases: Record<string, string>
 ): ExcelFunctionDoc[] {
-  const byName = new Map<string, ExcelFunctionDoc>();
-  for (const doc of baseCatalog) {
-    byName.set(doc.name.toUpperCase(), doc);
-  }
-
   const reverseRu = new Map<string, string>();
   for (const [ru, en] of Object.entries(ruAliases)) {
     if (!reverseRu.has(en.toUpperCase())) {
       reverseRu.set(en.toUpperCase(), ru);
     }
+  }
+
+  const byName = new Map<string, ExcelFunctionDoc>();
+  for (const doc of baseCatalog) {
+    const upper = doc.name.toUpperCase();
+    byName.set(upper, {
+      ...doc,
+      ruAlias: doc.ruAlias || reverseRu.get(upper),
+    });
   }
 
   for (const fnName of HYPERFORMULA_REGISTERED_FUNCTIONS) {

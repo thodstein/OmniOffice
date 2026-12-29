@@ -52,6 +52,8 @@ import {
   Network,
   Paintbrush,
   Printer,
+  Barcode,
+  PenTool,
   QrCode,
   Quote,
   Redo2,
@@ -83,10 +85,19 @@ import {
   MERMAID_SMARTART_PRESETS,
   renderMermaidToPngDataUrl,
 } from './MermaidDiagram';
+import { SignaturePadModal } from './SignaturePadModal';
 import { isNativeTauriRuntime, saveNativeDocument } from '../services/nativeBridge';
 import { synthesizeGeminiSpeech } from '../services/aiCopilotService';
 import { buildRichDocxBlob, parseDocxToRichHtml, plainTextToRichHtml } from '../utils/richDocxCodec';
 import { buildNativePdfBlob } from '../utils/pdfDonorEngine';
+import { extractPdfTextToWordHtml } from '../utils/pdfReaderDonor';
+import {
+  buildMailMergeZipBlob,
+  generateBarcodeDataUrl,
+  parseCsvAuto,
+  renderMailMergeDocument,
+  type BarcodeFormatType,
+} from '../utils/mailMergeDonor';
 import {
   computeWordRedlineDiff,
   generateQrCodeDataUrl,
@@ -408,6 +419,14 @@ export function OmniWordEditor({
   const [redlineBaseline, setRedlineBaseline] = useState('');
   const [isTtsLoading, setIsTtsLoading] = useState(false);
   const [ttsAudioUrl, setTtsAudioUrl] = useState<string | null>(null);
+  const [signatureModalOpen, setSignatureModalOpen] = useState(false);
+  const [showBarcodeBar, setShowBarcodeBar] = useState(false);
+  const [barcodeValue, setBarcodeValue] = useState('OMNI-2026-0042');
+  const [barcodeFormat, setBarcodeFormat] = useState<BarcodeFormatType>('CODE128');
+  const [mailMergeCsv, setMailMergeCsv] = useState(
+    'Имя;Компания;Сумма\nИван Петров;ООО Альфа-Тех;145 000 ₽\nЕлена Смирнова;АО Вектор Плюс;280 000 ₽\nДмитрий Орлов;ИП Орлов;95 000 ₽'
+  );
+  const [isBatchMerging, setIsBatchMerging] = useState(false);
   const [dropCapEnabled, setDropCapEnabled] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
   const [autoCorrectEnabled, setAutoCorrectEnabled] = useState(true);
@@ -707,6 +726,11 @@ export function OmniWordEditor({
         editor.commands.setContent(html);
         setTitle(file.name);
         onNotify(`Импортирован документ Word «${file.name}» (Mammoth.js).`);
+      } else if (lower.endsWith('.pdf')) {
+        const pdfParsed = await extractPdfTextToWordHtml(await file.arrayBuffer(), file.name);
+        editor.commands.setContent(pdfParsed.richHtml);
+        setTitle(file.name.replace(/\.pdf$/i, '.docx'));
+        onNotify(`Импортирован PDF «${file.name}» (${pdfParsed.pageCount} стр.) через Mozilla PDF.js.`);
       } else if (lower.endsWith('.md')) {
         const mdText = await file.text();
         editor.commands.setContent(markdownToWordHtml(mdText));
@@ -880,7 +904,7 @@ export function OmniWordEditor({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".docx,.md,.txt,.html"
+        accept=".docx,.pdf,.md,.txt,.html"
         onChange={(e) => void handleImportFile(e)}
         className="hidden"
       />
@@ -1012,9 +1036,10 @@ export function OmniWordEditor({
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#1E2430] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                  title="Открыть Word .docx, PDF (Mozilla PDF.js), Markdown .md или текст"
                 >
                   <Upload className="h-3.5 w-3.5 text-[#185ABD]" />
-                  <span>Открыть .docx</span>
+                  <span>Открыть .docx / .pdf</span>
                 </button>
                 <button
                   type="button"
@@ -1596,6 +1621,26 @@ export function OmniWordEditor({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setShowBarcodeBar((v) => !v)}
+                  aria-pressed={showBarcodeBar}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 ${
+                    showBarcodeBar ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <Barcode className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Штрихкод</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSignatureModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                  title="Нарисовать живую рукописную подпись пером (Signature Pad)"
+                >
+                  <PenTool className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Подпись (перо)</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowSlashBar((v) => !v)}
                   aria-pressed={showSlashBar}
                   className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 ${
@@ -1946,12 +1991,12 @@ export function OmniWordEditor({
                   type="button"
                   onClick={() => setShowMailMerge((v) => !v)}
                   aria-pressed={showMailMerge}
-                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium ${
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium whitespace-nowrap ${
                     showMailMerge ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
                   }`}
                 >
-                  <Braces className="h-3.5 w-3.5" />
-                  <span>Поля &#123;&#123;...&#125;&#125;</span>
+                  <Braces className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Рассылка (Mail Merge)</span>
                 </button>
                 <button
                   type="button"
@@ -2213,96 +2258,156 @@ export function OmniWordEditor({
             </div>
           )}
 
-          {/* Inline Mail Merge / Template Variables Bar */}
-          {showMailMerge && (
-            <div className="no-print flex flex-wrap items-center gap-2 border-b border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2 text-xs">
-              <span className="font-semibold text-[#185ABD]">Поля слияния:</span>
-              {Object.entries(mergeFields).map(([key, val]) => (
-                <div key={key} className="inline-flex items-center gap-1 rounded border border-[#93C5FD] bg-white px-1.5 py-0.5">
+          {/* Inline MS Word Mail Merge Studio (Handlebars + PapaParse Batch .docx ZIP) */}
+          {showMailMerge && (() => {
+            const parsedCsv = parseCsvAuto(mailMergeCsv);
+            return (
+              <div className="no-print border-b border-[#BFDBFE] bg-[#EFF6FF] px-4 py-3 text-xs space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-[#185ABD]">
+                      Слияние и пакетная рассылка (Handlebars + PapaParse):
+                    </span>
+                    {Object.entries(mergeFields).map(([key, val]) => (
+                      <div
+                        key={key}
+                        className="inline-flex items-center gap-1 rounded border border-[#93C5FD] bg-white px-1.5 py-0.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => editor.chain().focus().insertContent(`{{${key}}}`).run()}
+                          title={`Вставить тег {{${key}}} в текст`}
+                          className="font-mono text-[11px] font-semibold text-[#185ABD] hover:underline"
+                        >
+                          {`{{${key}}}`}
+                        </button>
+                        <span>=</span>
+                        <input
+                          type="text"
+                          value={val}
+                          onChange={(e) =>
+                            setMergeFields((prev) => ({ ...prev, [key]: e.target.value }))
+                          }
+                          className="w-24 bg-transparent text-[11px] text-[#1E2430] focus:outline-none"
+                        />
+                      </div>
+                    ))}
+                  </div>
                   <button
                     type="button"
-                    onClick={() => editor.chain().focus().insertContent(`{{${key}}}`).run()}
-                    title={`Вставить тег {{${key}}} в текст`}
-                    className="font-mono text-[11px] font-semibold text-[#185ABD] hover:underline"
+                    onClick={() => setShowMailMerge(false)}
+                    aria-label="Закрыть рассылку"
+                    className="rounded p-1 text-[#525C6E] hover:bg-white"
                   >
-                    {`{{${key}}}`}
+                    <X className="h-3.5 w-3.5" />
                   </button>
-                  <span>=</span>
-                  <input
-                    type="text"
-                    value={val}
-                    onChange={(e) =>
-                      setMergeFields((prev) => ({ ...prev, [key]: e.target.value }))
-                    }
-                    className="w-28 bg-transparent text-[11px] text-[#1E2430] focus:outline-none"
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rendered = renderMailMergeDocument(editor.getHTML(), mergeFields);
+                      editor.commands.setContent(rendered);
+                      extractHeadingsFromEditor(editor);
+                      setPlainTextSnapshot(editor.getText());
+                      onNotify('Поля Handlebars {{...}} подставлены в текущий документ.');
+                    }}
+                    className="rounded bg-[#185ABD] px-2.5 py-1 font-semibold text-white hover:bg-[#144A9C]"
+                  >
+                    Подставить в документ
+                  </button>
+                  <div className="inline-flex items-center gap-1 border-l border-[#93C5FD] pl-2">
+                    <input
+                      type="text"
+                      value={newMergeKey}
+                      onChange={(e) => setNewMergeKey(e.target.value)}
+                      placeholder="Поле"
+                      className="w-24 rounded border border-[#93C5FD] bg-white px-1.5 py-0.5 text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      value={newMergeVal}
+                      onChange={(e) => setNewMergeVal(e.target.value)}
+                      placeholder="Значение"
+                      className="w-24 rounded border border-[#93C5FD] bg-white px-1.5 py-0.5 text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const k = newMergeKey.trim();
+                        if (!k) return;
+                        setMergeFields((prev) => ({ ...prev, [k]: newMergeVal.trim() || '—' }));
+                        setNewMergeKey('');
+                        setNewMergeVal('');
+                        onNotify(`Добавлено поле слияния {{${k}}}.`);
+                      }}
+                      className="rounded border border-[#185ABD] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#185ABD] hover:bg-[#DBEAFE]"
+                    >
+                      + Поле
+                    </button>
+                  </div>
+                </div>
+
+                {/* Batch CSV Mail Merge (Handlebars -> ZIP of .docx) */}
+                <div className="rounded border border-[#BFDBFE] bg-white p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-[#1E2430]">
+                        База получателей CSV ({parsedCsv.records.length} шт.):
+                      </span>
+                      {parsedCsv.headers.map((h) => (
+                        <button
+                          key={h}
+                          type="button"
+                          onClick={() => editor.chain().focus().insertContent(`{{${h}}}`).run()}
+                          className="rounded border border-[#BFDBFE] bg-[#EFF6FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#185ABD] hover:bg-[#DBEAFE]"
+                          title={`Вставить тег {{${h}}} в шаблон документа`}
+                        >
+                          {`+ {{${h}}}`}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBatchMerging || parsedCsv.records.length === 0}
+                      onClick={async () => {
+                        setIsBatchMerging(true);
+                        try {
+                          const res = await buildMailMergeZipBlob(
+                            title.replace(/\.docx$/i, ''),
+                            editor.getHTML(),
+                            parsedCsv.records
+                          );
+                          triggerDownload(res.blob, `${title.replace(/\.docx$/i, '')}_MailMerge_${res.count}.zip`);
+                          onNotify(`Пакетная рассылка готова: ${res.count} персональных .docx в одном ZIP.`);
+                        } catch (err) {
+                          onNotify(err instanceof Error ? err.message : 'Ошибка пакетного слияния.');
+                        } finally {
+                          setIsBatchMerging(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded bg-[#107C41] px-3 py-1 font-semibold text-white hover:bg-[#0D6535] disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>
+                        {isBatchMerging
+                          ? 'Генерация .docx...'
+                          : `Пакет .docx (${parsedCsv.records.length} шт. в ZIP)`}
+                      </span>
+                    </button>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={mailMergeCsv}
+                    onChange={(e) => setMailMergeCsv(e.target.value)}
+                    aria-label="Таблица получателей CSV для Mail Merge"
+                    className="w-full rounded border border-[#CBD5E1] bg-[#F8FAFC] p-2 font-mono text-[11px] text-[#1E2430] focus:border-[#185ABD] focus:outline-none"
                   />
                 </div>
-              ))}
-              <button
-                type="button"
-                onClick={() => {
-                  let html = editor.getHTML();
-                  let replacements = 0;
-                  for (const [k, v] of Object.entries(mergeFields)) {
-                    const token = `{{${k}}}`;
-                    if (html.includes(token)) {
-                      html = html.split(token).join(v);
-                      replacements += 1;
-                    }
-                  }
-                  if (replacements === 0) {
-                    onNotify('В документе не найдено тегов {{...}}. Нажмите на название тега слева, чтобы вставить его.');
-                    return;
-                  }
-                  editor.commands.setContent(html);
-                  extractHeadingsFromEditor(editor);
-                  setPlainTextSnapshot(editor.getText());
-                  onNotify(`Подставлено полей слияния: ${replacements}.`);
-                }}
-                className="rounded bg-[#185ABD] px-2.5 py-1 font-semibold text-white hover:bg-[#144A9C]"
-              >
-                Заменить все поля
-              </button>
-              <div className="inline-flex items-center gap-1 border-l border-[#93C5FD] pl-2">
-                <input
-                  type="text"
-                  value={newMergeKey}
-                  onChange={(e) => setNewMergeKey(e.target.value)}
-                  placeholder="Новое поле"
-                  className="w-24 rounded border border-[#93C5FD] bg-white px-1.5 py-0.5 text-[11px]"
-                />
-                <input
-                  type="text"
-                  value={newMergeVal}
-                  onChange={(e) => setNewMergeVal(e.target.value)}
-                  placeholder="Значение"
-                  className="w-24 rounded border border-[#93C5FD] bg-white px-1.5 py-0.5 text-[11px]"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const k = newMergeKey.trim();
-                    if (!k) return;
-                    setMergeFields((prev) => ({ ...prev, [k]: newMergeVal.trim() || '—' }));
-                    setNewMergeKey('');
-                    setNewMergeVal('');
-                    onNotify(`Добавлено поле слияния {{${k}}}.`);
-                  }}
-                  className="rounded border border-[#185ABD] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#185ABD] hover:bg-[#DBEAFE]"
-                >
-                  + Поле
-                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowMailMerge(false)}
-                aria-label="Закрыть поля слияния"
-                className="ml-auto rounded p-1 text-[#525C6E] hover:bg-white"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Inline Find & Replace Bar */}
           {showFindBar && (
@@ -2498,6 +2603,63 @@ export function OmniWordEditor({
               </div>
             );
           })()}
+
+          {/* Inline Barcode Generator Bar (JsBarcode) */}
+          {showBarcodeBar && (
+            <div className="no-print flex flex-wrap items-center gap-2 border-b border-[#E2E5EC] bg-[#F8FAFC] px-4 py-2 text-xs">
+              <span className="font-semibold text-[#185ABD]">Штрихкод (JsBarcode):</span>
+              <select
+                value={barcodeFormat}
+                onChange={(e) => setBarcodeFormat(e.target.value as BarcodeFormatType)}
+                aria-label="Стандарт штрихкода"
+                className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-xs"
+              >
+                <option value="CODE128">CODE128 (универсальный)</option>
+                <option value="EAN13">EAN13 (12–13 цифр)</option>
+                <option value="CODE39">CODE39 (склад)</option>
+                <option value="ITF14">ITF14 (14 цифр)</option>
+              </select>
+              <input
+                type="text"
+                value={barcodeValue}
+                onChange={(e) => setBarcodeValue(e.target.value)}
+                placeholder="Артикул, номер накладной или EAN..."
+                className="min-w-[200px] flex-1 rounded border border-[#CBD5E1] bg-white px-2.5 py-1 font-mono text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    const dataUrl = generateBarcodeDataUrl(barcodeValue, barcodeFormat);
+                    editor
+                      .chain()
+                      .focus()
+                      .setImage({ src: dataUrl, alt: `Штрихкод ${barcodeValue}` })
+                      .run();
+                    setShowBarcodeBar(false);
+                    onNotify(`Штрихкод (${barcodeFormat}) вставлен в документ.`);
+                  } catch (err) {
+                    onNotify(
+                      err instanceof Error
+                        ? `Неверный формат значения для ${barcodeFormat}: ${err.message}`
+                        : 'Проверьте длину кода для выбранного стандарта.'
+                    );
+                  }
+                }}
+                className="rounded bg-[#185ABD] px-3 py-1 font-semibold text-white hover:bg-[#144A9C]"
+              >
+                Вставить в Word
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBarcodeBar(false)}
+                aria-label="Закрыть генератор штрихкодов"
+                className="rounded p-1 text-[#525C6E] hover:bg-[#E2E5EC]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </>
       )}
 
@@ -3050,6 +3212,23 @@ export function OmniWordEditor({
           <span className="font-mono tabular-nums">{zoom}%</span>
         </div>
       </div>
+
+      {/* Handwritten Digital Signature Modal (signature_pad) */}
+      <SignaturePadModal
+        open={signatureModalOpen}
+        onClose={() => setSignatureModalOpen(false)}
+        onInsertSignature={(pngDataUrl, caption) => {
+          const safeCaption = caption
+            ? `<p><em>${caption.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</em> · ${new Date().toLocaleDateString('ru-RU')}</p>`
+            : '';
+          editor
+            .chain()
+            .focus()
+            .insertContent(`<p><img src="${pngDataUrl}" alt="Рукописная подпись" /></p>${safeCaption}`)
+            .run();
+          onNotify('Рукописная подпись вставлена в документ Word.');
+        }}
+      />
     </div>
   );
 }
