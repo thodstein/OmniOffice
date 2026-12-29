@@ -950,3 +950,4 @@ test('Wave 6 open-source donors & auto-updater: semver/asset validation, AlaSQL 
   assert.equal(contrast.palette.length, 4);
   assert.ok(contrast.palette.every((hex) => /^#[0-9a-fA-F]{6}$/.test(hex)));
 });
+
