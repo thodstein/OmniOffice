@@ -275,6 +275,9 @@ export function AiCopilotPanel({
   const [studioMailMergeBrief, setStudioMailMergeBrief] = useState(
     'Персональное коммерческое предложение и акт сверки с полями {{Имя}}, {{Компания}}, {{Сумма}}'
   );
+  const [studioMathProblem, setStudioMathProblem] = useState(
+    'Рассчитай аннуитетный платёж и переплату по кредиту 2 500 000 ₽ на 60 мес. под 15% годовых с формулой Excel и LaTeX'
+  );
   const [useWebSearch, setUseWebSearch] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [ttsBusyId, setTtsBusyId] = useState<string | null>(null);
@@ -294,7 +297,7 @@ export function AiCopilotPanel({
       id: 'welcome-ai',
       role: 'assistant',
       providerLabel: 'Gemini Free Tier (стриминг · поиск · зрение · голос)',
-      text: 'Готов помочь в Word, Excel (450+ формул HyperFormula EN+RU) и PowerPoint. Доступны живой стриминг, Поиск в сети с источниками, Фото/Скан OCR (таблицы и документы по фото), голосовой ввод и нейронная озвучка. Откройте «ИИ-Студия (14)» для готовых сценариев!',
+      text: 'Готов помочь в Word, Excel (450+ формул HyperFormula EN+RU, CAS Math.js, ECharts BI) и PowerPoint. Доступны живой стриминг, Поиск в сети с источниками, Фото/Скан OCR, голосовой ввод и нейронная озвучка. Откройте «ИИ-Студия (16)» для готовых сценариев!',
     },
   ]);
 
@@ -787,7 +790,7 @@ export function AiCopilotPanel({
               : 'border-transparent opacity-70 hover:opacity-100'
           }`}
         >
-          ИИ-Студия (14)
+          ИИ-Студия (16)
         </button>
       </div>
 
@@ -1086,7 +1089,7 @@ export function AiCopilotPanel({
       {panelTab === 'studio' ? (
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
           <div className="text-[11px] opacity-80 leading-relaxed">
-            14 встроенных ИИ-инструментов OmniOffice (Word, Mail Merge, Excel 450+ и ToolPak, PowerPoint, Mermaid SmartArt и живой Веб-поиск Google). Результат вставляется в 1 клик.
+            16 встроенных ИИ-инструментов OmniOffice (Word, Mail Merge, Excel 450+/ToolPak/CAS, PowerPoint, Cross-Suite отчёты, Mermaid SmartArt и живой Веб-поиск Google). Результат вставляется в 1 клик.
           </div>
 
           {/* 1. Word Tone & Style */}
@@ -1485,6 +1488,60 @@ export function AiCopilotPanel({
               className="rounded bg-[#107C41] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0D6535] disabled:opacity-50"
             >
               Выполнить стат-разбор
+            </button>
+          </div>
+
+          {/* 15. Cross-Suite: Excel Sheet -> Executive Word Analytical Report */}
+          <div className={`rounded-md border p-2.5 space-y-1.5 ${darkChrome ? 'border-[#7C2D12] bg-[#1E293B]' : 'border-[#FDBA74] bg-[#FFF7ED]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">15. Таблица Excel → Аналитический отчёт Word</span>
+              <span className="font-mono text-[10px] font-semibold text-[#C43E1C]">Cross-Suite</span>
+            </div>
+            <p className="text-[11px] opacity-80">Читает текущую книгу Excel, считает отклонения план/факт и собирает готовый управленческий отчёт с KPI-таблицей для OmniWord.</p>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={() =>
+                launchStudioWorkflow(
+                  'word',
+                  'studio-excel-to-word-report',
+                  'На основе приложенной таблицы Excel подготовь готовый аналитический отчёт для руководства в чистом HTML (h1, h2, p, ul, table): 1) Резюме и ключевые KPI; 2) Сводная HTML-таблица отклонений План/Факт; 3) 3 главные статьи экономии и перерасхода; 4) Конкретные управленческие рекомендации.',
+                  'excel'
+                )
+              }
+              className="rounded bg-[#C43E1C] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#A63417] disabled:opacity-50"
+            >
+              Excel → Отчёт Word
+            </button>
+          </div>
+
+          {/* 16. Scientific Calculation + LaTeX + Excel Formula */}
+          <div className={`rounded-md border p-2.5 space-y-2 ${darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#BFDBFE] bg-[#EFF6FF]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">16. Научный расчёт + LaTeX (Math.js + KaTeX)</span>
+              <span className="font-mono text-[10px] font-semibold text-[#185ABD]">Word + Excel</span>
+            </div>
+            <input
+              type="text"
+              value={studioMathProblem}
+              onChange={(e) => setStudioMathProblem(e.target.value)}
+              aria-label="Условие научной или финансовой задачи"
+              className={`w-full rounded border px-2 py-1 text-[11px] ${darkChrome ? 'border-[#475569] bg-[#1E293B] text-white' : 'border-[#CBD5E1] bg-white'}`}
+            />
+            <button
+              type="button"
+              disabled={isLoading || !studioMathProblem.trim()}
+              onClick={() =>
+                launchStudioWorkflow(
+                  activeMode === 'powerpoint' ? 'word' : activeMode,
+                  'studio-scientific-cas',
+                  `Реши научно-финансовую задачу: «${studioMathProblem.trim()}». Обязательно верни: 1) На первой строке готовую рабочую формулу Excel начиная с "="; 2) Формулу в нотации LaTeX (для вставки в KaTeX); 3) Пошаговый расчёт и точный итоговый ответ.`,
+                  undefined
+                )
+              }
+              className="rounded bg-[#185ABD] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C] disabled:opacity-50"
+            >
+              Рассчитать + LaTeX
             </button>
           </div>
         </div>

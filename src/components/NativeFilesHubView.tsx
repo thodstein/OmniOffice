@@ -13,6 +13,7 @@ import {
   Layers,
   Presentation,
   RefreshCw,
+  ScanText,
   ShieldCheck,
   Smartphone,
   Terminal,
@@ -32,6 +33,8 @@ import type { DriveFileItem } from '../types/office';
 import { mergePdfBuffers } from '../utils/pdfDonorEngine';
 import { extractPdfTextToWordHtml } from '../utils/pdfReaderDonor';
 import { buildRichDocxBlob } from '../utils/richDocxCodec';
+import { recognizeImageOfflineOcr } from '../utils/offlineOcrDonor';
+import { sanitizeOfficeHtml } from '../utils/structuredDataDonor';
 
 interface NativeFilesHubViewProps {
   onOpenNativeBytes: (fileName: string, bytes: Uint8Array) => void;
@@ -80,8 +83,11 @@ export function NativeFilesHubView({
   const [pdfAddNumbers, setPdfAddNumbers] = useState(true);
   const [isMergingPdf, setIsMergingPdf] = useState(false);
   const [isConvertingPdfToWord, setIsConvertingPdfToWord] = useState(false);
+  const [isRunningHubOcr, setIsRunningHubOcr] = useState(false);
+  const [hubOcrProgress, setHubOcrProgress] = useState(0);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const pdfToWordInputRef = useRef<HTMLInputElement | null>(null);
+  const ocrToWordInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleConvertPdfToWord = async (file: File) => {
     setIsConvertingPdfToWord(true);
@@ -103,6 +109,32 @@ export function NativeFilesHubView({
       onNotify(err instanceof Error ? err.message : 'Не удалось извлечь текст из PDF.');
     } finally {
       setIsConvertingPdfToWord(false);
+    }
+  };
+
+  const handleOfflineOcrToWord = async (file: File) => {
+    setIsRunningHubOcr(true);
+    setHubOcrProgress(5);
+    try {
+      const res = await recognizeImageOfflineOcr(file, 'rus+eng', (pct) => setHubOcrProgress(pct));
+      const cleanHtml = sanitizeOfficeHtml(res.richHtml);
+      const docxBlob = await buildRichDocxBlob(
+        file.name.replace(/\.[^.]+$/, '') || 'OCR_Скан',
+        cleanHtml
+      );
+      const bytes = new Uint8Array(await docxBlob.arrayBuffer());
+      const outName = `${file.name.replace(/\.[^.]+$/, '') || 'OCR_Скан'}.docx`;
+      const wordsCount = res.text ? res.text.split(/\s+/).filter(Boolean).length : 0;
+      onOpenNativeBytes(outName, bytes);
+      onBackToOffice();
+      onNotify(
+        `Офлайн OCR (Tesseract.js): распознан скан «${file.name}» (${wordsCount} сл., точность ${res.confidence}%) и открыт в OmniWord.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Ошибка офлайн-распознавания OCR.');
+    } finally {
+      setIsRunningHubOcr(false);
+      setHubOcrProgress(0);
     }
   };
 
@@ -585,6 +617,17 @@ export function NativeFilesHubView({
             e.target.value = '';
           }}
         />
+        <input
+          ref={ocrToWordInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void handleOfflineOcrToWord(f);
+            e.target.value = '';
+          }}
+        />
         <div className="flex flex-wrap items-center gap-2.5 text-xs">
           <button
             type="button"
@@ -602,6 +645,18 @@ export function NativeFilesHubView({
           >
             <FileText className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{isConvertingPdfToWord ? 'Извлечение PDF.js...' : 'Открыть PDF в Word (PDF.js)'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={isRunningHubOcr}
+            onClick={() => ocrToWordInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#107C41] bg-[#F0FDF4] px-3 py-1.5 font-semibold text-[#107C41] hover:bg-[#DCFCE7] disabled:opacity-50"
+            title="100% локальное распознавание текста на фото/скане (RUS+ENG) без интернета"
+          >
+            <ScanText className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {isRunningHubOcr ? `Офлайн OCR ${hubOcrProgress}%...` : 'Офлайн OCR скана → Word (Tesseract)'}
+            </span>
           </button>
           <input
             type="text"
@@ -662,11 +717,46 @@ export function NativeFilesHubView({
             Интегрированные Open-Source доноры (ядро OmniOffice)
           </h2>
           <span className="font-mono text-[11px] font-semibold text-[#185ABD]">
-            20 промышленных движков
+            27 промышленных движков
           </span>
         </div>
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 text-xs">
           {[
+            {
+              name: 'Apache ECharts (echarts)',
+              role: 'Excel · BI-Дашборд (5 видов)',
+              desc: 'Корпоративные BI-диаграммы Waterfall (каскад), Treemap, Воронка, KPI-спидометр и Scatter с 1-клик экспортом на слайд.',
+            },
+            {
+              name: 'Math.js (mathjs)',
+              role: 'Excel + Word · CAS, матрицы, единицы',
+              desc: 'Символьная алгебра, производные (d/dx), определители и обратные матрицы, комплексные числа и конвертер величин.',
+            },
+            {
+              name: 'Tesseract.js (tesseract.js)',
+              role: 'Word + Файлы · Офлайн OCR (RUS+ENG)',
+              desc: '100% локальное распознавание текста с фото и сканов документов прямо в браузере/приложении без отправки на сервер.',
+            },
+            {
+              name: 'html-to-image',
+              role: 'Slides + Word · HD-снимки .png (2x)',
+              desc: 'Экспорт страниц Word и презентационных слайдов PowerPoint в сверхчёткий растровый PNG (Retina 2×) в 1 клик.',
+            },
+            {
+              name: 'DOMPurify (dompurify)',
+              role: 'Word · Защита импорта HTML/DOCX',
+              desc: 'Промышленная XSS-санитизация при открытии внешних .docx, .pdf, .md, .html и OCR-документов.',
+            },
+            {
+              name: 'js-yaml',
+              role: 'Excel · Импорт/Экспорт YAML',
+              desc: 'Двусторонняя загрузка конфигов и таблиц .yaml / .yml в ячейки Excel и чистый экспорт листа обратно в YAML.',
+            },
+            {
+              name: 'fast-xml-parser',
+              role: 'Excel · Импорт/Экспорт XML',
+              desc: 'Сверхбыстрый парсер и генератор структурированного XML для обмена табличными данными с 1С, ERP и веб-сервисами.',
+            },
             {
               name: 'HyperFormula (Handsontable)',
               role: 'Excel · 450+ формул',

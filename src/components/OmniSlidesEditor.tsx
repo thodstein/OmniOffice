@@ -6,6 +6,7 @@ import {
   ArrowUp,
   BarChart3,
   Barcode,
+  Camera,
   ClipboardCopy,
   Clock,
   Columns2,
@@ -60,6 +61,7 @@ import { buildSlidesHtmlHandout } from '../utils/wordAnalytics';
 import { generateQrCodeDataUrl } from '../utils/wordDiffDonor';
 import { buildSlidesPdfBlob } from '../utils/pdfReaderDonor';
 import { generateBarcodeDataUrl, type BarcodeFormatType } from '../utils/mailMergeDonor';
+import { captureElementToPngDataUrl } from '../utils/offlineOcrDonor';
 
 export interface SlidesDeckState {
   title: string;
@@ -531,6 +533,7 @@ export function OmniSlidesEditor({
   const importJsonInputRef = useRef<HTMLInputElement | null>(null);
   const insertImageInputRef = useRef<HTMLInputElement | null>(null);
   const presenterStageRef = useRef<HTMLDivElement | null>(null);
+  const slideStageRef = useRef<HTMLDivElement | null>(null);
 
   const visibleSlidesCount = slides.filter((s) => !s.hidden).length || slides.length;
   const totalEstimatedSec = visibleSlidesCount * secPerSlide;
@@ -862,6 +865,31 @@ export function OmniSlidesEditor({
         `slide_${safeIndex + 1}.md`
       );
       onNotify(`Слайд ${safeIndex + 1} сохранён как slide_${safeIndex + 1}.md.`);
+    }
+  };
+
+  const handleExportSlidePng = async () => {
+    if (!slideStageRef.current) {
+      onNotify('Откройте режим редактирования слайда для снимка HD.');
+      return;
+    }
+    try {
+      const dataUrl = await captureElementToPngDataUrl(slideStageRef.current, 2);
+      const baseName = `${docTitle.trim() || 'Presentation'}_slide_${safeIndex + 1}.png`;
+      if (isNativeTauriRuntime()) {
+        const res = await fetch(dataUrl);
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        await saveNativeDocument(baseName, bytes);
+        onNotify(`HD-снимок слайда сохранён на диск: ${baseName}`);
+      } else {
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = baseName;
+        a.click();
+        onNotify(`Скачан HD-снимок слайда (2× PNG): ${baseName}`);
+      }
+    } catch (err) {
+      onNotify(`Ошибка экспорта PNG: ${err instanceof Error ? err.message : 'неизвестно'}`);
     }
   };
 
@@ -1301,6 +1329,15 @@ export function OmniSlidesEditor({
               >
                 <FileText className="h-3.5 w-3.5" />
                 <span>Скачать .pdf (16:9)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExportSlidePng()}
+                className="inline-flex items-center gap-1.5 rounded border border-[#C43E1C]/40 bg-white px-2.5 py-1.5 font-semibold text-[#C43E1C] hover:bg-[#FFF7ED]"
+                title="Скачать текущий слайд как HD-изображение PNG 2× (html-to-image)"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                <span>Снимок слайда .png (HD)</span>
               </button>
               <button
                 type="button"
@@ -2193,6 +2230,7 @@ export function OmniSlidesEditor({
             {/* Live Visual Stage (16:9 or 4:3) */}
             <div className={`mx-auto w-full ${aspectRatio === '4:3' ? 'max-w-3xl' : 'max-w-4xl'}`}>
               <div
+                ref={slideStageRef}
                 key={transitionKey}
                 style={
                   activeSlide?.bgGradient === 'ocean'

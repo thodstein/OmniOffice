@@ -11,6 +11,7 @@ import {
   BarChart3,
   Bold,
   BookOpen,
+  Calculator,
   Code2,
   ClipboardCopy,
   ClipboardPaste,
@@ -85,6 +86,18 @@ import {
   fuzzySearchItems,
 } from '../utils/excelStatsDonor';
 import { parseCsvAuto } from '../utils/mailMergeDonor';
+import { ExcelEChartsBiModal } from './ExcelEChartsBiModal';
+import { KatexFormula } from './KatexFormula';
+import {
+  MATH_CAS_PRESETS,
+  solveMathCasExpression,
+  type MathCasMode,
+} from '../utils/mathCasDonor';
+import {
+  exportGridToXml,
+  exportGridToYaml,
+  parseStructuredDataToGrid,
+} from '../utils/structuredDataDonor';
 
 export interface CellStyle {
   bold?: boolean;
@@ -376,6 +389,11 @@ export function OmniExcelEditor({
   const [statsColX, setStatsColX] = useState(2);
   const [statsColY, setStatsColY] = useState(3);
   const [statsExcludeTotals, setStatsExcludeTotals] = useState(true);
+  const [showBiModal, setShowBiModal] = useState(false);
+  const [showCasModal, setShowCasModal] = useState(false);
+  const [casExpr, setCasExpr] = useState('det([[4, 2, 1], [0, 3, -1], [2, 1, 5]])');
+  const [casMode, setCasMode] = useState<MathCasMode>('evaluate');
+  const [casVar, setCasVar] = useState('x');
   const [cellNotes, setCellNotes] = useState<Record<string, string>>({});
   const [showNoteEditor, setShowNoteEditor] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
@@ -476,10 +494,12 @@ export function OmniExcelEditor({
     onConsumeTableRows?.();
   }, [incomingTableRows, onConsumeTableRows]);
 
-  const handleExportJson = () => {
+  const collectActiveSheetRecords = (): Array<Record<string, string>> => {
     const headers: string[] = [];
     for (let c = 0; c < cols; c += 1) {
-      headers.push(evaluateCellValue(`${colIndexToLetter(c)}1`, grid, new Set(), namedRanges) || colIndexToLetter(c));
+      headers.push(
+        evaluateCellValue(`${colIndexToLetter(c)}1`, grid, new Set(), namedRanges) || colIndexToLetter(c)
+      );
     }
     const records: Array<Record<string, string>> = [];
     for (let r = 2; r <= rows; r += 1) {
@@ -492,11 +512,32 @@ export function OmniExcelEditor({
       }
       if (hasData) records.push(obj);
     }
+    return records;
+  };
+
+  const handleExportJson = () => {
+    const records = collectActiveSheetRecords();
     const blob = new Blob([JSON.stringify({ sheet: activeSheet.name, rows: records }, null, 2)], {
       type: 'application/json;charset=utf-8',
     });
     triggerDownload(blob, `${title.replace(/\.xlsx$/i, '')}.json`);
     onNotify('Активный лист экспортирован в JSON.');
+  };
+
+  const handleExportYaml = () => {
+    const records = collectActiveSheetRecords();
+    const yamlText = exportGridToYaml(activeSheet.name, records);
+    const blob = new Blob([yamlText], { type: 'text/yaml;charset=utf-8' });
+    triggerDownload(blob, `${title.replace(/\.xlsx$/i, '')}.yaml`);
+    onNotify('Активный лист экспортирован в YAML (js-yaml).');
+  };
+
+  const handleExportXml = () => {
+    const records = collectActiveSheetRecords();
+    const xmlText = exportGridToXml(activeSheet.name, records);
+    const blob = new Blob([xmlText], { type: 'application/xml;charset=utf-8' });
+    triggerDownload(blob, `${title.replace(/\.xlsx$/i, '')}.xml`);
+    onNotify('Активный лист экспортирован в XML (fast-xml-parser).');
   };
 
   const filteredFormulaCatalog = useMemo(() => {
@@ -1405,6 +1446,28 @@ export function OmniExcelEditor({
         setActiveSheetId(parsed[0].id);
         setTitle(file.name);
         onNotify(`Открыта книга «${file.name}» через SheetJS (${parsed.length} лист.).`);
+      } else if (
+        lower.endsWith('.json') ||
+        lower.endsWith('.yaml') ||
+        lower.endsWith('.yml') ||
+        lower.endsWith('.xml')
+      ) {
+        const ext = lower.endsWith('.json')
+          ? 'json'
+          : lower.endsWith('.xml')
+            ? 'xml'
+            : lower.endsWith('.yml')
+              ? 'yml'
+              : 'yaml';
+        const structured = parseStructuredDataToGrid(await file.text(), ext);
+        const sheetId = `data-${Date.now()}`;
+        const label = structured.sourceFormat.toUpperCase();
+        setSheets([{ id: sheetId, name: label, grid: structured.grid }]);
+        setActiveSheetId(sheetId);
+        setTitle(file.name.replace(/\.(json|ya?ml|xml)$/i, '.xlsx'));
+        onNotify(
+          `Импортирован ${label} «${file.name}» (${structured.rowCount} записей, ${structured.headers.length} столбцов).`
+        );
       } else {
         const parsedCsv = parseCsvAuto(await file.text());
         const csvGrid: CellGrid = {};
@@ -1501,7 +1564,7 @@ export function OmniExcelEditor({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".xlsx,.xls,.ods,.csv,.tsv"
+        accept=".xlsx,.xls,.ods,.csv,.tsv,.json,.yaml,.yml,.xml"
         onChange={(e) => void handleImportWorkbook(e)}
         className="hidden"
       />
@@ -1557,7 +1620,7 @@ export function OmniExcelEditor({
               className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#1E2430] hover:bg-[#F3F4F6]"
             >
               <Upload className="h-3.5 w-3.5 text-[#107C41]" />
-              <span>Открыть .xlsx / .xls / .ods / .csv</span>
+              <span>Открыть .xlsx / .csv / .json / .yaml / .xml</span>
             </button>
             <button
               type="button"
@@ -1582,6 +1645,22 @@ export function OmniExcelEditor({
             >
               <Download className="h-3.5 w-3.5" />
               <span>CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportYaml}
+              className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
+            >
+              <FileJson className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>YAML</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportXml}
+              className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
+            >
+              <Code2 className="h-3.5 w-3.5 text-[#185ABD]" />
+              <span>XML</span>
             </button>
           </>
         )}
@@ -1891,6 +1970,14 @@ export function OmniExcelEditor({
             </button>
             <button
               type="button"
+              onClick={() => setShowBiModal(true)}
+              className="inline-flex items-center gap-1.5 rounded border border-[#107C41]/40 bg-[#ECFDF5] px-2.5 py-1.5 font-semibold text-[#107C41] hover:bg-[#D1FAE5]"
+            >
+              <TrendingUp className="h-3.5 w-3.5" />
+              <span>BI-Дашборд (ECharts)</span>
+            </button>
+            <button
+              type="button"
               onClick={handleGeneratePivotSheet}
               className="inline-flex items-center gap-1.5 rounded bg-[#ECFDF5] px-2.5 py-1.5 font-semibold text-[#107C41] hover:bg-[#D1FAE5]"
             >
@@ -2079,6 +2166,14 @@ export function OmniExcelEditor({
             >
               <TrendingUp className="h-3.5 w-3.5" />
               <span>Пакет анализа (Статистика)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCasModal(true)}
+              className="inline-flex items-center gap-1 rounded border border-[#185ABD]/40 bg-[#EFF6FF] px-2.5 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE]"
+            >
+              <Calculator className="h-3.5 w-3.5" />
+              <span>CAS и Матрицы (Math.js)</span>
             </button>
             <button
               type="button"
@@ -3761,6 +3856,145 @@ export function OmniExcelEditor({
           </div>
         </div>
       )}
+      {/* Apache ECharts Enterprise BI Dashboard Modal */}
+      <ExcelEChartsBiModal
+        open={showBiModal}
+        sheetName={activeSheet.name}
+        points={proChartPoints}
+        onClose={() => setShowBiModal(false)}
+        onSendToSlides={onSendChartImageToSlides}
+        onNotify={onNotify}
+      />
+
+      {/* Math.js Scientific CAS & Matrix Solver Modal */}
+      {showCasModal && (() => {
+        const casRes = solveMathCasExpression(casExpr, casMode, casVar);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Научный CAS и Матрицы (Math.js)"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowCasModal(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setShowCasModal(false);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          >
+            <div className="w-full max-w-xl overflow-hidden rounded-lg border border-[#CBD5E1] bg-white text-[#1E2430] shadow-2xl">
+              <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#EFF6FF] px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <Calculator className="h-4 w-4 text-[#185ABD]" />
+                  <div>
+                    <h2 className="text-sm font-bold text-[#185ABD]">
+                      Научный CAS и Матрицы (Math.js + KaTeX)
+                    </h2>
+                    <p className="text-[11px] text-[#475569]">
+                      Символьные производные, упрощение алгебры, матрицы, системы Ax=b и конвертация единиц
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCasModal(false)}
+                  aria-label="Закрыть CAS калькулятор"
+                  className="rounded p-1 hover:bg-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="space-y-3 p-4 text-xs">
+                <div className="flex flex-wrap gap-1.5">
+                  {MATH_CAS_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setCasMode(preset.mode);
+                        setCasExpr(preset.expression);
+                        if (preset.variable) setCasVar(preset.variable);
+                      }}
+                      className="rounded border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-1 text-[11px] font-medium text-[#334155] hover:border-[#185ABD] hover:bg-[#EFF6FF]"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={casMode}
+                    onChange={(e) => setCasMode(e.target.value as MathCasMode)}
+                    aria-label="Режим вычисления CAS"
+                    className="rounded border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs font-medium"
+                  >
+                    <option value="evaluate">Вычислить (Матрицы / Единицы / Числа)</option>
+                    <option value="simplify">Упростить алгебру (Simplify)</option>
+                    <option value="derivative">Производная d/dx (Derivative)</option>
+                  </select>
+                  {casMode === 'derivative' && (
+                    <label className="inline-flex items-center gap-1 text-[11px] text-[#475569]">
+                      <span>по</span>
+                      <input
+                        type="text"
+                        value={casVar}
+                        onChange={(e) => setCasVar(e.target.value)}
+                        className="w-10 rounded border border-[#CBD5E1] px-1.5 py-1 font-mono text-xs text-center"
+                      />
+                    </label>
+                  )}
+                </div>
+
+                <input
+                  type="text"
+                  value={casExpr}
+                  onChange={(e) => setCasExpr(e.target.value)}
+                  placeholder="Например: det([[4, 2], [1, 3]]) или 120 km/h to m/s"
+                  aria-label="Математическое выражение Math.js"
+                  className="w-full rounded border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 font-mono text-xs text-[#1E2430] focus:border-[#185ABD] focus:bg-white focus:outline-none"
+                />
+
+                {casRes.ok ? (
+                  <div className="space-y-2 rounded border border-[#BFDBFE] bg-[#F8FAFC] p-3">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                      Результат (Math.js)
+                    </div>
+                    <div className="font-mono text-sm font-bold text-[#107C41] break-all">
+                      {casRes.resultText}
+                    </div>
+                    {casRes.latex && (
+                      <div className="overflow-x-auto rounded border border-[#E2E8F0] bg-white px-3 py-2">
+                        <KatexFormula latex={casRes.latex} displayMode />
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded border border-amber-200 bg-amber-50 p-2.5 text-amber-800">
+                    {casRes.error}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 border-t border-[#E2E8F0] pt-3">
+                  <button
+                    type="button"
+                    disabled={!casRes.ok}
+                    onClick={() => {
+                      handleCellChange(selectedCell, casRes.resultText);
+                      setShowCasModal(false);
+                      onNotify(`Результат CAS (${casRes.resultText}) вставлен в ячейку ${selectedCell}.`);
+                    }}
+                    className="rounded bg-[#107C41] px-3 py-1.5 font-semibold text-white hover:bg-[#0D6534] disabled:opacity-50"
+                  >
+                    Вставить в ячейку {selectedCell}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -781,3 +781,69 @@ test('Wave 4 open-source donors: PapaParse, Handlebars Mail Merge ZIP, JsBarcode
   assert.ok(extracted.richHtml.includes('<h1>OmniSlides_Deck</h1>'));
   assert.ok(extracted.richHtml.includes('<h2>Страница 2</h2>'));
 });
+
+test('Wave 5 open-source donors: Math.js CAS/Matrices/Units, js-yaml + fast-xml-parser grid round-trip, and DOMPurify HTML sanitizer', async () => {
+  const { solveMathCasExpression, MATH_CAS_PRESETS } = await import('./mathCasDonor');
+  const {
+    parseStructuredDataToGrid,
+    exportGridToYaml,
+    exportGridToXml,
+    sanitizeOfficeHtml,
+  } = await import('./structuredDataDonor');
+
+  // 1. Math.js CAS: 3x3 determinant, symbolic derivative + LaTeX, simplify, units, complex
+  assert.ok(MATH_CAS_PRESETS.length >= 6);
+
+  const detRes = solveMathCasExpression('det([[4, 2, 1], [0, 3, -1], [2, 1, 5]])', 'evaluate');
+  assert.equal(detRes.ok, true);
+  assert.equal(detRes.resultText, '54');
+
+  const derivRes = solveMathCasExpression('3*x^3 - 5*x^2', 'derivative', 'x');
+  assert.equal(derivRes.ok, true);
+  assert.ok(derivRes.resultText.includes('9 * x ^ 2'), `Unexpected derivative: ${derivRes.resultText}`);
+  assert.ok(derivRes.latex.includes('\\frac{d}{dx}'), `Expected LaTeX derivative, got: ${derivRes.latex}`);
+
+  const simpRes = solveMathCasExpression('2*x + 3*x', 'simplify');
+  assert.equal(simpRes.ok, true);
+  assert.equal(simpRes.resultText, '5 * x');
+
+  const unitRes = solveMathCasExpression('120 km/h to m/s', 'evaluate');
+  assert.equal(unitRes.ok, true);
+  assert.ok(unitRes.resultText.includes('33.333'), `Unexpected unit conversion: ${unitRes.resultText}`);
+
+  const complexRes = solveMathCasExpression('(3 + 4i) * (2 - 5i)', 'evaluate');
+  assert.equal(complexRes.ok, true);
+  assert.equal(complexRes.resultText, '26 - 7i');
+
+  // 2. js-yaml + fast-xml-parser structured grid round-trip with Cyrillic headers
+  const sampleRecords = [
+    { Статья: 'Серверы', План: '150000', Факт: '142000' },
+    { Статья: 'Дизайн UX', План: '80000', Факт: '75000' },
+  ];
+  const yamlStr = exportGridToYaml('Бюджет', sampleRecords);
+  assert.ok(yamlStr.includes('Серверы') && yamlStr.includes('142000'));
+  const parsedYaml = parseStructuredDataToGrid(yamlStr, 'yaml');
+  assert.equal(parsedYaml.rowCount, 2);
+  assert.equal(parsedYaml.grid.A1, 'Статья');
+  assert.equal(parsedYaml.grid.A2, 'Серверы');
+  assert.equal(parsedYaml.grid.C3, '75000');
+
+  const xmlStr = exportGridToXml('Бюджет', sampleRecords);
+  assert.ok(xmlStr.startsWith('<?xml version="1.0"'));
+  assert.ok(xmlStr.includes('<Статья>Серверы</Статья>'));
+  const parsedXml = parseStructuredDataToGrid(xmlStr, 'xml');
+  assert.equal(parsedXml.rowCount, 2);
+  assert.equal(parsedXml.grid.A2, 'Серверы');
+  assert.equal(parsedXml.grid.B3, '80000');
+
+  // 3. Enterprise XSS sanitization (DOMPurify / safe Node fallback)
+  const dirty =
+    '<h1>Отчёт</h1><script>alert(1)</script><p><strong>Чистый</strong> текст</p><img src="x" onerror="alert(2)" /><a href="javascript:alert(3)">link</a>';
+  const safe = sanitizeOfficeHtml(dirty);
+  assert.ok(safe.includes('<h1>Отчёт</h1>'));
+  assert.ok(safe.includes('<strong>Чистый</strong>'));
+  assert.equal(safe.includes('<script>'), false);
+  assert.equal(safe.includes('onerror='), false);
+  assert.equal(safe.includes('javascript:'), false);
+});
+

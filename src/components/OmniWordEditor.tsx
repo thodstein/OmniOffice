@@ -20,7 +20,9 @@ import {
   Bold,
   BookOpen,
   Braces,
+  Calculator,
   Calendar,
+  Camera,
   CheckSquare,
   Columns,
   Download,
@@ -60,6 +62,7 @@ import {
   RotateCcw,
   Rows,
   Ruler,
+  ScanText,
   Scissors,
   Search,
   Sigma,
@@ -106,6 +109,9 @@ import {
 } from '../utils/wordDiffDonor';
 import { computeLineDiff } from '../utils/versionDiff';
 import { computeWordReadability } from '../utils/wordAnalytics';
+import { solveMathCasExpression, type MathCasMode } from '../utils/mathCasDonor';
+import { sanitizeOfficeHtml } from '../utils/structuredDataDonor';
+import { captureElementToPngDataUrl, recognizeImageOfflineOcr } from '../utils/offlineOcrDonor';
 
 export interface WordCommentItem {
   id: string;
@@ -430,10 +436,17 @@ export function OmniWordEditor({
   const [dropCapEnabled, setDropCapEnabled] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
   const [autoCorrectEnabled, setAutoCorrectEnabled] = useState(true);
+  const [isOfflineOcrBusy, setIsOfflineOcrBusy] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState(0);
+  const [showWordCasBar, setShowWordCasBar] = useState(false);
+  const [wordCasExpr, setWordCasExpr] = useState('120 km/h to m/s');
+  const [wordCasMode, setWordCasMode] = useState<MathCasMode>('evaluate');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imgInputRef = useRef<HTMLInputElement | null>(null);
+  const ocrInputRef = useRef<HTMLInputElement | null>(null);
   const pageContainerRef = useRef<HTMLDivElement | null>(null);
+  const paperSheetRef = useRef<HTMLDivElement | null>(null);
   const speechRecRef = useRef<{ stop: () => void } | null>(null);
   const formatPainterRef = useRef(formatPainterMarks);
   formatPainterRef.current = formatPainterMarks;
@@ -722,29 +735,71 @@ export function OmniWordEditor({
     try {
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.docx')) {
-        const html = await parseDocxToRichHtml(await file.arrayBuffer());
+        const html = sanitizeOfficeHtml(await parseDocxToRichHtml(await file.arrayBuffer()));
         editor.commands.setContent(html);
         setTitle(file.name);
-        onNotify(`Импортирован документ Word «${file.name}» (Mammoth.js).`);
+        onNotify(`Импортирован документ Word «${file.name}» (Mammoth.js + DOMPurify).`);
       } else if (lower.endsWith('.pdf')) {
         const pdfParsed = await extractPdfTextToWordHtml(await file.arrayBuffer(), file.name);
-        editor.commands.setContent(pdfParsed.richHtml);
+        editor.commands.setContent(sanitizeOfficeHtml(pdfParsed.richHtml));
         setTitle(file.name.replace(/\.pdf$/i, '.docx'));
         onNotify(`Импортирован PDF «${file.name}» (${pdfParsed.pageCount} стр.) через Mozilla PDF.js.`);
       } else if (lower.endsWith('.md')) {
         const mdText = await file.text();
-        editor.commands.setContent(markdownToWordHtml(mdText));
+        editor.commands.setContent(sanitizeOfficeHtml(markdownToWordHtml(mdText)));
         setTitle(file.name.replace(/\.md$/i, '.docx'));
-        onNotify(`Импортирован Markdown «${file.name}» с форматированием (marked).`);
+        onNotify(`Импортирован Markdown «${file.name}» с форматированием (marked + DOMPurify).`);
+      } else if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+        const rawHtml = await file.text();
+        editor.commands.setContent(sanitizeOfficeHtml(rawHtml));
+        setTitle(file.name.replace(/\.html?$/i, '.docx'));
+        onNotify(`Импортирован HTML «${file.name}» (защита DOMPurify).`);
       } else {
         const txt = await file.text();
-        editor.commands.setContent(plainTextToRichHtml(txt));
+        editor.commands.setContent(sanitizeOfficeHtml(plainTextToRichHtml(txt)));
         setTitle(file.name.replace(/\.(md|txt|html)$/i, '.docx'));
         onNotify(`Импортирован файл «${file.name}».`);
       }
       extractHeadingsFromEditor(editor);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Не удалось открыть документ.');
+    }
+  };
+
+  const handleOfflineOcrScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editor) return;
+    setIsOfflineOcrBusy(true);
+    setOcrProgress(5);
+    try {
+      const res = await recognizeImageOfflineOcr(file, 'rus+eng', (pct) => setOcrProgress(pct));
+      editor.chain().focus().insertContent(res.richHtml).run();
+      extractHeadingsFromEditor(editor);
+      onNotify(
+        `Офлайн OCR (Tesseract.js): скан «${file.name}» распознан с точностью ${res.confidence}% и вставлен в Word.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Не удалось выполнить офлайн OCR.');
+    } finally {
+      setIsOfflineOcrBusy(false);
+      setOcrProgress(0);
+    }
+  };
+
+  const handleExportPagePng = async () => {
+    if (!paperSheetRef.current) return;
+    try {
+      const pngDataUrl = await captureElementToPngDataUrl(paperSheetRef.current, 2);
+      const a = document.createElement('a');
+      a.href = pngDataUrl;
+      a.download = `${title.replace(/\.docx$/i, '')}_page.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      onNotify('HD-снимок страницы документа сохранён в .png (html-to-image).');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Не удалось создать PNG-снимок страницы.');
     }
   };
 
@@ -915,6 +970,13 @@ export function OmniWordEditor({
         onChange={handleInsertImageFile}
         className="hidden"
       />
+      <input
+        ref={ocrInputRef}
+        type="file"
+        accept="image/*"
+        onChange={(e) => void handleOfflineOcrScan(e)}
+        className="hidden"
+      />
 
       {/* Reading mode / Focus mode exit strip */}
       {readingMode ? (
@@ -1072,6 +1134,25 @@ export function OmniWordEditor({
                 >
                   <FileText className="h-3.5 w-3.5" />
                   <span>Скачать .pdf</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExportPagePng()}
+                  className="inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0"
+                  title="Сохранить текущую страницу в высоком качестве .png (2x)"
+                >
+                  <Camera className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>Снимок .png</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isOfflineOcrBusy}
+                  onClick={() => ocrInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded border border-[#185ABD]/40 bg-[#EFF6FF] px-2.5 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE] whitespace-nowrap shrink-0 disabled:opacity-60"
+                  title="100% локальное распознавание текста с фото или скана (Tesseract.js RUS+ENG)"
+                >
+                  <ScanText className="h-3.5 w-3.5" />
+                  <span>{isOfflineOcrBusy ? `OCR ${ocrProgress}%...` : 'Офлайн OCR (скан)'}</span>
                 </button>
                 <button
                   type="button"
@@ -1638,6 +1719,18 @@ export function OmniWordEditor({
                 >
                   <PenTool className="h-3.5 w-3.5 text-[#185ABD]" />
                   <span>Подпись (перо)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowWordCasBar((v) => !v)}
+                  aria-pressed={showWordCasBar}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 ${
+                    showWordCasBar ? 'bg-[#EFF6FF] text-[#185ABD] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+                  }`}
+                  title="Научный калькулятор CAS, матрицы, производные и единицы измерения (Math.js)"
+                >
+                  <Calculator className="h-3.5 w-3.5 text-[#185ABD]" />
+                  <span>CAS Математика</span>
                 </button>
                 <button
                   type="button"
@@ -2660,6 +2753,60 @@ export function OmniWordEditor({
               </button>
             </div>
           )}
+
+          {/* Inline Math.js CAS Scientific Solver Bar */}
+          {showWordCasBar && (() => {
+            const cas = solveMathCasExpression(wordCasExpr, wordCasMode, 'x');
+            return (
+              <div className="no-print flex flex-wrap items-center gap-2 border-b border-[#D8DDE6] bg-[#EFF6FF] px-3 py-2 text-xs">
+                <span className="font-semibold text-[#185ABD]">CAS (Math.js):</span>
+                <select
+                  value={wordCasMode}
+                  onChange={(e) => setWordCasMode(e.target.value as MathCasMode)}
+                  className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-xs"
+                >
+                  <option value="evaluate">Вычислить</option>
+                  <option value="simplify">Упростить</option>
+                  <option value="derivative">d/dx</option>
+                </select>
+                <input
+                  type="text"
+                  value={wordCasExpr}
+                  onChange={(e) => setWordCasExpr(e.target.value)}
+                  placeholder="det([[4,2],[1,3]]) или 120 km/h to m/s"
+                  className="min-w-[200px] flex-1 rounded border border-[#CBD5E1] bg-white px-2 py-1 font-mono text-xs"
+                />
+                <span className="rounded border border-[#BFDBFE] bg-white px-2 py-1 font-mono font-semibold text-[#107C41]">
+                  {cas.ok ? `= ${cas.resultText}` : cas.error}
+                </span>
+                <button
+                  type="button"
+                  disabled={!cas.ok}
+                  onClick={() => {
+                    if (!cas.ok) return;
+                    editor
+                      .chain()
+                      .focus()
+                      .insertContent(`<p><strong>Расчёт (Math.js):</strong> <code>${wordCasExpr}</code> = <strong>${cas.resultText}</strong></p>`)
+                      .run();
+                    setShowWordCasBar(false);
+                    onNotify(`Результат расчёта Math.js (${cas.resultText}) вставлен в документ.`);
+                  }}
+                  className="rounded bg-[#185ABD] px-3 py-1 font-semibold text-white hover:bg-[#144A9C] disabled:opacity-50"
+                >
+                  Вставить в Word
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowWordCasBar(false)}
+                  aria-label="Закрыть CAS калькулятор"
+                  className="rounded p-1 text-[#525C6E] hover:bg-[#E2E5EC]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          })()}
         </>
       )}
 
@@ -2915,6 +3062,7 @@ export function OmniWordEditor({
         {/* Centered Authentic A4 Paper Canvas */}
         <div ref={pageContainerRef} className="flex-1 overflow-y-auto px-3 py-5 sm:px-8 sm:py-7 pb-20 md:pb-7">
           <div
+            ref={paperSheetRef}
             className={`tz-print-sheet relative overflow-hidden mx-auto rounded-sm shadow-sm transition-all ${pageWidthClass} ${pagePaddingClass} ${
               pageColor === 'cream'
                 ? 'bg-[#FAF6EE] text-[#292524] border border-[#E7DEC8]'
