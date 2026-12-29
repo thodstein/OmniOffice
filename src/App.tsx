@@ -23,6 +23,7 @@ import { AiCopilotPanel } from './components/AiCopilotPanel';
 import {
   CommandPaletteModal,
   type CommandPaletteAction,
+  type CrossDocSearchHit,
 } from './components/CommandPaletteModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
@@ -805,6 +806,86 @@ export default function App() {
     ];
   }, [accessToken, commandPaletteOpen, darkChrome, handleExportWorkspaceBackup, toggleDarkChrome]);
 
+  const searchWorkspaceDocuments = useCallback((rawQuery: string): CrossDocSearchHit[] => {
+    const q = rawQuery.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const hits: CrossDocSearchHit[] = [];
+
+    // 1. Word document
+    const wordText = wordRef.current.plainText || '';
+    const wordIdx = wordText.toLowerCase().indexOf(q);
+    if (wordIdx !== -1 || wordRef.current.title.toLowerCase().includes(q)) {
+      const start = Math.max(0, wordIdx - 32);
+      const snippet =
+        wordIdx !== -1
+          ? `…${wordText.slice(start, start + 96).replace(/\s+/g, ' ').trim()}…`
+          : 'Совпадение в названии документа';
+      hits.push({
+        id: 'doc-hit-word',
+        mode: 'word',
+        title: wordRef.current.title || 'Документ Word',
+        snippet,
+        onOpen: () => {
+          setSection('office');
+          setOfficeMode('word');
+        },
+      });
+    }
+
+    // 2. Excel sheets & cells
+    for (const sheet of excelRef.current.sheets) {
+      let matchedSheet = false;
+      for (const [cellRef, rawVal] of Object.entries(sheet.grid)) {
+        if (String(rawVal).toLowerCase().includes(q)) {
+          hits.push({
+            id: `doc-hit-excel-${sheet.id}-${cellRef}`,
+            mode: 'excel',
+            title: `${sheet.name} • ячейка ${cellRef}`,
+            snippet: String(rawVal).slice(0, 96),
+            onOpen: () => {
+              setSection('office');
+              setOfficeMode('excel');
+            },
+          });
+          matchedSheet = true;
+          if (hits.length >= 6) break;
+        }
+      }
+      if (!matchedSheet && sheet.name.toLowerCase().includes(q)) {
+        hits.push({
+          id: `doc-hit-excel-sheet-${sheet.id}`,
+          mode: 'excel',
+          title: `Лист «${sheet.name}»`,
+          snippet: `Книга: ${excelRef.current.title}`,
+          onOpen: () => {
+            setSection('office');
+            setOfficeMode('excel');
+          },
+        });
+      }
+      if (hits.length >= 6) break;
+    }
+
+    // 3. PowerPoint slides
+    slidesRef.current.slides.forEach((sl, idx) => {
+      const hay = `${sl.title} ${sl.subtitle} ${sl.body}`.toLowerCase();
+      if (hay.includes(q)) {
+        hits.push({
+          id: `doc-hit-slide-${sl.id}`,
+          mode: 'powerpoint',
+          title: `Слайд ${idx + 1}: ${sl.title}`,
+          snippet: sl.subtitle || sl.body.slice(0, 80).replace(/\n/g, ' · '),
+          onOpen: () => {
+            setSection('office');
+            setOfficeMode('powerpoint');
+          },
+        });
+      }
+    });
+
+    return hits.slice(0, 8);
+  }, []);
+
   const activeMeta = MODE_META[officeMode];
 
   return (
@@ -1269,6 +1350,8 @@ export default function App() {
         open={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
         actions={commandActions}
+        searchDocuments={searchWorkspaceDocuments}
+        onNotify={showToast}
       />
 
       {/* Keyboard Shortcuts Reference (Ctrl+/) */}

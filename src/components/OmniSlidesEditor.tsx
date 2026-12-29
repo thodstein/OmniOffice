@@ -26,6 +26,7 @@ import {
   Plus,
   Presentation,
   Ratio,
+  Search,
   Sparkles,
   Trash2,
   Upload,
@@ -164,7 +165,7 @@ const INITIAL_SLIDES: SlideDocumentItem[] = [
     id: 'sl-2',
     title: 'Ключевые показатели ядра Rust',
     subtitle: 'Производительность и ресурсы на целевых платформах',
-    body: '35–65 МБ | Потребление ОЗУ в простое\n< 400 мс | Холодный старт приложения\n209 формул | Движок OmniExcel (EN + RU)\n3 движка ИИ | Gemini Free + Ollama + Windows AI',
+    body: '35–65 МБ | Потребление ОЗУ в простое\n< 400 мс | Холодный старт приложения\n255 формул | Движок OmniExcel (EN + RU)\n3 движка ИИ | Gemini Free + Ollama + Windows AI',
     notes: 'Обратите внимание аудитории на карточки KPI — каждая строка формата «Значение | Подпись» автоматически строится как блок метрики.',
     layout: 'metrics',
     transition: 'slide',
@@ -219,7 +220,7 @@ const SLIDE_BLUEPRINTS: Array<{
     slide: {
       title: 'Дорожная карта релиза',
       subtitle: 'Ключевые этапы разработки Q1–Q4',
-      body: 'Q1 | Архитектура и ядро Rust\nQ2 | Редакторы Word / Excel / Slides\nQ3 | 209 формул и ИИ Copilot\nQ4 | Релиз Windows .exe и Android .apk',
+      body: 'Q1 | Архитектура и ядро Rust\nQ2 | Редакторы Word / Excel / Slides\nQ3 | 255 формул и ИИ Copilot\nQ4 | Релиз Windows .exe и Android .apk',
       notes: 'Подчеркните последовательность этапов и контрольные точки.',
       layout: 'timeline',
       transition: 'slide',
@@ -255,7 +256,7 @@ const SLIDE_BLUEPRINTS: Array<{
     slide: {
       title: 'Ключевые показатели квартала',
       subtitle: 'Операционные и финансовые метрики',
-      body: '+38% | Рост производительности\n99.9% | Стабильность работы офлайн\n50+ | Формул в движке OmniExcel\n0 ₽ | Затраты на сторонние облака',
+      body: '+38% | Рост производительности\n99.9% | Стабильность работы офлайн\n255 | Формул в движке OmniExcel\n0 ₽ | Затраты на сторонние облака',
       notes: 'Уделите внимание экономии бюджета и росту скорости.',
       layout: 'metrics',
       transition: 'zoom',
@@ -297,6 +298,30 @@ const SLIDE_BLUEPRINTS: Array<{
       transition: 'fade',
     },
   },
+  {
+    id: 'bp-plan-fact',
+    label: 'План / Факт',
+    slide: {
+      title: 'Выполнение бюджета: План / Факт',
+      subtitle: 'Исполнение ключевых статей расходов (тыс. ₽)',
+      body: 'Инфраструктура (Факт) | 410\nРазработка Rust (Факт) | 780\nМаркетинг (Факт) | 310\nРезерв Q4 | 190',
+      notes: 'Сравните фактическое исполнение по статьям и резерв на следующий квартал.',
+      layout: 'chart',
+      transition: 'slide',
+    },
+  },
+  {
+    id: 'bp-risks',
+    label: 'Матрица рисков',
+    slide: {
+      title: 'Ключевые риски и меры снижения',
+      subtitle: 'Оценка вероятности и план митигации',
+      body: 'Риск: рост нагрузки на локальный диск → Мера: атомарная запись и проверка контрольных сумм Rust\nРиск: отсутствие интернета в поездке → Мера: 100% офлайн-режим + локальный ИИ Ollama\nРиск: несовместимость форматов → Мера: строгий стандарт OpenXML (.docx / .xlsx / .pptx)\nРиск: ошибки в формулах → Мера: каталог 255 функций с подсказками и автопроверкой',
+      notes: 'Для каждого риска обозначьте конкретную техническую меру защиты.',
+      layout: 'two-col',
+      transition: 'fade',
+    },
+  },
 ];
 
 const ACCENT_PRESETS = ['#185ABD', '#C43E1C', '#107C41', '#7C3AED', '#0284C7', '#D97706'];
@@ -319,6 +344,13 @@ function buildStandaloneSlideshowHtml(title: string, slides: SlideDocumentItem[]
     h1{font-size:clamp(24px,3.2vw,42px);margin-bottom:10px}
     .sub{font-size:clamp(15px,1.8vw,22px);color:${accentHex};margin-bottom:24px;font-weight:600}
     .body p{font-size:clamp(14px,1.4vw,20px);line-height:1.65;margin-bottom:10px;color:#334155}
+    .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+    .card{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px}
+    .kpi{font-size:clamp(22px,2.4vw,32px);font-weight:800;color:${accentHex};margin-bottom:4px}
+    .bar-row{margin-bottom:12px}
+    .bar-head{display:flex;justify-content:space-between;font-size:14px;font-weight:600;margin-bottom:4px}
+    .bar-track{height:14px;background:#e2e8f0;border-radius:4px;overflow:hidden}
+    .bar-fill{height:100%;background:${accentHex}}
     .bar{background:#020617;color:#fff;padding:10px 20px;display:flex;justify-content:space-between;align-items:center;font-size:13px}
     button{background:${accentHex};color:#fff;border:none;border-radius:6px;padding:7px 14px;font-weight:600;cursor:pointer}
     button:disabled{opacity:.35;cursor:default}
@@ -336,13 +368,41 @@ function buildStandaloneSlideshowHtml(title: string, slides: SlideDocumentItem[]
   <script>
     const slides = ${slidesJson};
     let idx = 0;
+    const escHtml = v => String(v || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    const renderBody = (s) => {
+      const lines = (s.body || '').split(/\\r?\\n/).map(x => x.trim()).filter(Boolean);
+      if (s.layout === 'metrics') {
+        return '<div class="grid2">' + lines.map(l => {
+          const parts = l.split('|');
+          return '<div class="card"><div class="kpi">' + escHtml((parts[0]||'').trim()) + '</div><div>' + escHtml(parts.slice(1).join('|').trim() || 'Показатель') + '</div></div>';
+        }).join('') + '</div>';
+      }
+      if (s.layout === 'timeline') {
+        return '<div class="grid2">' + lines.map((l, i) => {
+          const parts = l.split('|');
+          return '<div class="card"><div style="font-weight:700;color:${accentHex};margin-bottom:6px">' + (i+1) + '. ' + escHtml((parts[0]||'Этап').trim()) + '</div><div>' + escHtml(parts.slice(1).join('|').trim()) + '</div></div>';
+        }).join('') + '</div>';
+      }
+      if (s.layout === 'chart') {
+        const items = lines.map((l, i) => {
+          const parts = l.split('|');
+          const num = parseFloat(String(parts[1] || '0').replace(/[^\\d.,-]/g,'').replace(',','.')) || 0;
+          return { label: (parts[0] || ('Пункт ' + (i+1))).trim(), val: num };
+        });
+        const max = Math.max(1, ...items.map(x => Math.abs(x.val)));
+        return items.map(x => {
+          const pct = Math.max(6, Math.round(Math.abs(x.val) / max * 100));
+          return '<div class="bar-row"><div class="bar-head"><span>' + escHtml(x.label) + '</span><span>' + x.val.toLocaleString('ru-RU') + '</span></div><div class="bar-track"><div class="bar-fill" style="width:' + pct + '%"></div></div></div>';
+        }).join('');
+      }
+      return lines.map(l => '<p>' + escHtml(l) + '</p>').join('');
+    };
     const render = () => {
       const s = slides[idx] || {};
-      const lines = (s.body || '').split(/\\r?\\n/).filter(Boolean).map(l => '<p>' + l.replace(/</g,'&lt;') + '</p>').join('');
       document.getElementById('slide').innerHTML =
-        '<div><h1>' + (s.title || '').replace(/</g,'&lt;') + '</h1>' +
-        '<div class="sub">' + (s.subtitle || '').replace(/</g,'&lt;') + '</div>' +
-        '<div class="body">' + lines + '</div></div>' +
+        '<div><h1>' + escHtml(s.title) + '</h1>' +
+        '<div class="sub">' + escHtml(s.subtitle) + '</div>' +
+        '<div class="body">' + renderBody(s) + '</div></div>' +
         '<div style="font-size:12px;color:#64748b;display:flex;justify-content:space-between"><span>${esc(title)}</span><span>' + (idx+1) + ' / ' + slides.length + '</span></div>';
       document.getElementById('counter').textContent = 'Слайд ' + (idx+1) + ' из ' + slides.length + ' (← / →)';
       document.getElementById('prev').disabled = idx === 0;
@@ -381,6 +441,8 @@ export function OmniSlidesEditor({
         themeId?: SlideThemeId;
         customAccent?: string;
         aspectRatio?: '16:9' | '4:3';
+        slideFooter?: string;
+        showSlideNumbers?: boolean;
       };
     } catch {
       return null;
@@ -401,12 +463,15 @@ export function OmniSlidesEditor({
   const [themeId, setThemeId] = useState<SlideThemeId>(saved?.themeId || 'executive');
   const [customAccent, setCustomAccent] = useState<string>(saved?.customAccent || '');
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '4:3'>(saved?.aspectRatio || '16:9');
+  const [slideFooter, setSlideFooter] = useState<string>(saved?.slideFooter || '');
+  const [showSlideNumbers, setShowSlideNumbers] = useState<boolean>(saved?.showSlideNumbers ?? true);
+  const [slideFilter, setSlideFilter] = useState<string>('');
   const [deckFont, setDeckFont] = useState<'sans' | 'serif' | 'mono'>('sans');
   const [ribbonTab, setRibbonTab] = useState<SlidesRibbonTab>('Главная');
   const [sorterOpen, setSorterOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(true);
   const [presenting, setPresenting] = useState(false);
-  const [presenterNotesVisible, setPresenterNotesVisible] = useState(false);
+  const [presenterNotesVisible, setPresenterNotesVisible] = useState(true);
   const [presenterTool, setPresenterTool] = useState<'none' | 'laser' | 'pen'>('none');
   const [laserPos, setLaserPos] = useState<{ x: number; y: number } | null>(null);
   const [penStrokes, setPenStrokes] = useState<string[]>([]);
@@ -421,6 +486,7 @@ export function OmniSlidesEditor({
 
   const safeIndex = Math.min(activeIndex, Math.max(0, slides.length - 1));
   const activeSlide = slides[safeIndex] || slides[0];
+  const nextSlide = safeIndex < slides.length - 1 ? slides[safeIndex + 1] : null;
   const baseTheme = SLIDE_THEMES.find((t) => t.id === themeId) || SLIDE_THEMES[0];
   const theme = useMemo(
     () => ({ ...baseTheme, accentHex: customAccent || baseTheme.accentHex }),
@@ -462,12 +528,20 @@ export function OmniSlidesEditor({
     try {
       localStorage.setItem(
         STORAGE_KEY_SLIDES,
-        JSON.stringify({ title: docTitle, slides, themeId, customAccent, aspectRatio })
+        JSON.stringify({
+          title: docTitle,
+          slides,
+          themeId,
+          customAccent,
+          aspectRatio,
+          slideFooter,
+          showSlideNumbers,
+        })
       );
     } catch {
       // ignore quota errors
     }
-  }, [docTitle, slides, themeId, customAccent, aspectRatio, onChangeState]);
+  }, [docTitle, slides, themeId, customAccent, aspectRatio, slideFooter, showSlideNumbers, onChangeState]);
 
   // Trigger transition animation key & clear pen strokes on slide change
   useEffect(() => {
@@ -1226,6 +1300,28 @@ export function OmniSlidesEditor({
               >
                 Ко всем
               </button>
+
+              <span className="mx-1 h-5 w-px bg-[#D8DDE6]" />
+
+              <input
+                type="text"
+                value={slideFooter}
+                onChange={(e) => setSlideFooter(e.target.value)}
+                placeholder="Колонтитул слайдов..."
+                aria-label="Колонтитул слайдов"
+                className="w-36 rounded border border-[#D8DDE6] bg-white px-2 py-1 text-[11px] text-[#1E2430] focus:border-[#C43E1C] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowSlideNumbers((v) => !v)}
+                className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                  showSlideNumbers
+                    ? 'border-[#C43E1C] bg-[#FFF7ED] text-[#C43E1C]'
+                    : 'border-[#D8DDE6] bg-white hover:bg-[#F1F5F9]'
+                }`}
+              >
+                Номера #
+              </button>
             </>
           )}
 
@@ -1352,8 +1448,26 @@ export function OmniSlidesEditor({
         <div className="flex flex-1 flex-col md:flex-row min-h-0 overflow-hidden pb-16 md:pb-0">
           {/* Left Filmstrip Thumbnails */}
           <aside className="no-print w-full md:w-56 shrink-0 border-b md:border-b-0 md:border-r border-[#D8DDE6] bg-[#EAECEF] p-2.5 overflow-x-auto md:overflow-y-auto">
+            <div className="mb-2 hidden md:flex items-center gap-1.5 rounded border border-[#D8DDE6] bg-white px-2 py-1">
+              <Search className="h-3 w-3 text-[#64748B] shrink-0" aria-hidden="true" />
+              <input
+                type="text"
+                value={slideFilter}
+                onChange={(e) => setSlideFilter(e.target.value)}
+                placeholder="Поиск слайда..."
+                aria-label="Фильтр слайдов"
+                className="w-full bg-transparent text-[11px] text-[#1E2430] focus:outline-none"
+              />
+            </div>
             <div className="flex md:flex-col gap-2.5">
-              {slides.map((sl, idx) => (
+              {slides
+                .map((sl, idx) => ({ sl, idx }))
+                .filter(({ sl }) => {
+                  const q = slideFilter.trim().toLowerCase();
+                  if (!q) return true;
+                  return `${sl.title} ${sl.subtitle} ${sl.body}`.toLowerCase().includes(q);
+                })
+                .map(({ sl, idx }) => (
                 <div
                   key={sl.id}
                   onClick={() => setActiveIndex(idx)}
@@ -1470,10 +1584,12 @@ export function OmniSlidesEditor({
                 )}
 
                 <div className="mt-4 flex items-center justify-between text-[11px] opacity-65">
-                  <span className={theme.bodyClass}>{docTitle}</span>
-                  <span className={`font-semibold tabular-nums ${theme.bodyClass}`}>
-                    {safeIndex + 1} / {slides.length}
-                  </span>
+                  <span className={theme.bodyClass}>{slideFooter.trim() || docTitle}</span>
+                  {showSlideNumbers && (
+                    <span className={`font-semibold tabular-nums ${theme.bodyClass}`}>
+                      {safeIndex + 1} / {slides.length}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -1744,15 +1860,41 @@ export function OmniSlidesEditor({
             </div>
           </div>
 
-          {/* Presenter Notes Drawer */}
+          {/* Presenter Notes & Live Next-Slide Preview Split Drawer */}
           {presenterNotesVisible && (
-            <div className="mx-auto mb-2 w-full max-w-4xl rounded-lg border border-white/15 bg-black/80 px-4 py-3 text-xs text-white/90">
-              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-white/50">
-                Заметки докладчика
+            <div className="mx-auto mb-2 w-full max-w-5xl grid grid-cols-1 md:grid-cols-3 gap-3 px-4">
+              <div className="md:col-span-2 rounded-lg border border-white/15 bg-black/80 px-4 py-3 text-xs text-white/90">
+                <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-white/50">
+                  <span>Заметки докладчика</span>
+                  <span className="font-mono text-[#38BDF8]">Таймер {formatTimer(elapsedSec)}</span>
+                </div>
+                <p className="leading-relaxed">
+                  {activeSlide.notes?.trim() || 'Для этого слайда заметки не добавлены.'}
+                </p>
               </div>
-              <p className="leading-relaxed">
-                {activeSlide.notes?.trim() || 'Для этого слайда заметки не добавлены.'}
-              </p>
+              <div className="rounded-lg border border-white/15 bg-black/80 px-3 py-2.5 text-xs text-white/90">
+                <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-white/50">
+                  Следующий слайд
+                </div>
+                {nextSlide ? (
+                  <button
+                    type="button"
+                    onClick={() => setActiveIndex(safeIndex + 1)}
+                    className={`block w-full rounded border ${theme.bgClass} ${theme.borderClass} p-2 text-left transition-transform hover:scale-[1.01]`}
+                  >
+                    <div className={`text-[11px] font-bold truncate ${theme.titleClass}`}>
+                      {safeIndex + 2}. {nextSlide.title}
+                    </div>
+                    <div className={`text-[9px] truncate ${theme.subtitleClass}`}>
+                      {nextSlide.subtitle}
+                    </div>
+                  </button>
+                ) : (
+                  <div className="rounded border border-white/10 bg-white/5 px-2.5 py-3 text-[11px] text-white/60">
+                    Это последний слайд презентации.
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

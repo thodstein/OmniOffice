@@ -139,3 +139,93 @@ pub fn export_workspace_bundle_zip(dir: &Path) -> Result<Vec<u8>, String> {
 
     Ok(cursor.into_inner())
 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileIntegrityEntry {
+    pub name: String,
+    pub size_bytes: u64,
+    pub fnv1a_64_hex: String,
+    pub valid_openxml_header: bool,
+}
+
+/// Computes deterministic streaming FNV-1a 64-bit checksums and validates OpenXML PK ZIP signatures
+/// for every office document in the workspace directory with constant 16 KB memory overhead.
+pub fn verify_workspace_integrity(dir: &Path) -> Result<Vec<FileIntegrityEntry>, String> {
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Не удалось открыть каталог для проверки целостности: {e}"))?;
+
+    let mut report = Vec::new();
+    let mut chunk_buf = [0u8; 16384];
+
+    for entry_res in entries {
+        let entry = match entry_res {
+            Ok(item) => item,
+            Err(_) => continue,
+        };
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !ALLOWED_BUNDLE_EXTS.contains(&ext.as_str()) {
+            continue;
+        }
+
+        let mut file = fs::File::open(&path)
+            .map_err(|e| format!("Ошибка чтения «{name}» при проверке целостности: {e}"))?;
+        let mut hash: u64 = 0xcbf29ce484222325;
+        let mut total_bytes: u64 = 0;
+        let mut header = [0u8; 4];
+        let mut header_filled = 0usize;
+
+        loop {
+            let n = file
+                .read(&mut chunk_buf)
+                .map_err(|e| format!("Ошибка потока чтения «{name}»: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            if header_filled < 4 {
+                let take = (4 - header_filled).min(n);
+                header[header_filled..header_filled + take].copy_from_slice(&chunk_buf[..take]);
+                header_filled += take;
+            }
+            for &b in &chunk_buf[..n] {
+                hash ^= b as u64;
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            total_bytes = total_bytes.saturating_add(n as u64);
+        }
+
+        let is_openxml = matches!(ext.as_str(), "docx" | "xlsx" | "pptx");
+        let valid_openxml_header = if is_openxml {
+            header_filled >= 2 && header[0] == b'P' && header[1] == b'K'
+        } else {
+            total_bytes > 0
+        };
+
+        report.push(FileIntegrityEntry {
+            name,
+            size_bytes: total_bytes,
+            fnv1a_64_hex: format!("{hash:016x}"),
+            valid_openxml_header,
+        });
+    }
+
+    report.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(report)
+}
+

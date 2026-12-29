@@ -11,6 +11,7 @@ import {
   Laptop,
   Presentation,
   RefreshCw,
+  ShieldCheck,
   Smartphone,
   Terminal,
   Trash2,
@@ -20,6 +21,8 @@ import {
   getNativeRuntimeInfo,
   listNativeWorkspaceFiles,
   openNativeDocument,
+  verifyNativeWorkspaceIntegrity,
+  type NativeFileIntegrityEntry,
   type NativeRuntimeInfo,
   type NativeWorkspaceFile,
 } from '../services/nativeBridge';
@@ -65,6 +68,25 @@ export function NativeFilesHubView({
   const [runtime, setRuntime] = useState<NativeRuntimeInfo | null>(null);
   const [nativeFiles, setNativeFiles] = useState<NativeWorkspaceFile[]>([]);
   const [isLoadingNative, setIsLoadingNative] = useState(false);
+  const [integrityReport, setIntegrityReport] = useState<NativeFileIntegrityEntry[] | null>(null);
+  const [isAuditing, setIsAuditing] = useState(false);
+
+  const handleAuditIntegrity = async () => {
+    setIsAuditing(true);
+    try {
+      const report = await verifyNativeWorkspaceIntegrity();
+      setIntegrityReport(report);
+      onNotify(
+        report.length > 0
+          ? `Проверка целостности завершена: проверено объектов — ${report.length} (FNV-1a 64-bit).`
+          : 'Нет сохранённых документов для проверки целостности.'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Ошибка проверки целостности.');
+    } finally {
+      setIsAuditing(false);
+    }
+  };
 
   const refreshNativeFiles = async () => {
     setIsLoadingNative(true);
@@ -229,16 +251,62 @@ export function NativeFilesHubView({
               Локальные документы на диске (Documents/OmniOffice)
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={() => void refreshNativeFiles()}
-            disabled={isLoadingNative}
-            className="inline-flex items-center gap-1.5 rounded border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${isLoadingNative ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>Обновить</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleAuditIntegrity()}
+              disabled={isAuditing}
+              className="inline-flex items-center gap-1.5 rounded border border-[#107C41] bg-[#F0FDF4] px-3 py-1.5 text-xs font-semibold text-[#107C41] hover:bg-[#DCFCE7] whitespace-nowrap shrink-0"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{isAuditing ? 'Проверка...' : 'Целостность (FNV-1a)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void refreshNativeFiles()}
+              disabled={isLoadingNative}
+              className="inline-flex items-center gap-1.5 rounded border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isLoadingNative ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>Обновить</span>
+            </button>
+          </div>
         </div>
+
+        {integrityReport && integrityReport.length > 0 && (
+          <div className="rounded-md border border-[#BBF7D0] bg-[#F0FDF4]/60 p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#166534]">
+              <span>Отчёт целостности документов (потоковый FNV-1a 64-bit)</span>
+              <span className="font-mono tabular-nums">{integrityReport.length} объ.</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[11px]">
+                <thead>
+                  <tr className="border-b border-[#BBF7D0] text-[#166534]">
+                    <th className="py-1 pr-3 font-medium">Документ</th>
+                    <th className="py-1 pr-3 font-medium text-right">Размер</th>
+                    <th className="py-1 pr-3 font-medium">Контрольная сумма (64-bit)</th>
+                    <th className="py-1 text-right font-medium">Структура</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#DCFCE7]">
+                  {integrityReport.map((item) => (
+                    <tr key={item.name}>
+                      <td className="py-1.5 pr-3 font-medium text-[#1E2430]">{item.name}</td>
+                      <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-[#475569]">
+                        {formatBytes(item.sizeBytes)}
+                      </td>
+                      <td className="py-1.5 pr-3 font-mono text-[#166534]">{item.fnv1a64Hex}</td>
+                      <td className="py-1.5 text-right font-medium text-[#15803D]">
+                        {item.validOpenxmlHeader ? 'OK (целостен)' : 'Требует проверки'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         {runtime?.isNativeTauri ? (
           nativeFiles.length > 0 ? (

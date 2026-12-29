@@ -1,5 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
-import { Command, CornerDownLeft, Search, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Calculator,
+  Command,
+  Copy,
+  CornerDownLeft,
+  FileSpreadsheet,
+  FileText,
+  Presentation,
+  Search,
+  X,
+} from 'lucide-react';
+import { safeEvalArithmetic } from '../utils/formulaEngine';
 
 export interface CommandPaletteAction {
   id: string;
@@ -9,22 +20,75 @@ export interface CommandPaletteAction {
   onExecute: () => void;
 }
 
+export interface CrossDocSearchHit {
+  id: string;
+  mode: 'word' | 'excel' | 'powerpoint';
+  title: string;
+  snippet: string;
+  onOpen: () => void;
+}
+
 interface CommandPaletteModalProps {
   open: boolean;
   actions: CommandPaletteAction[];
+  searchDocuments?: (query: string) => CrossDocSearchHit[];
+  onNotify?: (msg: string) => void;
   onClose: () => void;
 }
 
-export function CommandPaletteModal({ open, actions, onClose }: CommandPaletteModalProps) {
+function tryEvaluateQuickMath(rawQuery: string): { expr: string; formatted: string; rawValue: string } | null {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return null;
+  const startsWithEq = trimmed.startsWith('=');
+  const expr = (startsWithEq ? trimmed.slice(1) : trimmed).replace(/,/g, '.').trim();
+  if (!expr) return null;
+  // Must contain at least one digit and one arithmetic operator (or start with '=')
+  if (!/^[0-9+\-*/^().%\s]+$/.test(expr)) return null;
+  if (!startsWithEq && !/[+\-*/^%]/.test(expr)) return null;
+  if (!/\d/.test(expr)) return null;
+
+  try {
+    const val = safeEvalArithmetic(expr);
+    if (!Number.isFinite(val)) return null;
+    const rounded = Math.round(val * 1_000_000) / 1_000_000;
+    return {
+      expr,
+      formatted: rounded.toLocaleString('ru-RU', { maximumFractionDigits: 6 }),
+      rawValue: String(rounded),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function CommandPaletteModal({
+  open,
+  actions,
+  searchDocuments,
+  onNotify,
+  onClose,
+}: CommandPaletteModalProps) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const filtered = actions.filter((a) => {
-    const q = query.trim().toLowerCase();
-    if (!q) return true;
-    return `${a.label} ${a.category}`.toLowerCase().includes(q);
-  });
+  const mathResult = useMemo(() => tryEvaluateQuickMath(query), [query]);
+
+  const docHits = useMemo(() => {
+    const q = query.trim();
+    if (!q || q.length < 2 || !searchDocuments) return [];
+    return searchDocuments(q).slice(0, 8);
+  }, [query, searchDocuments]);
+
+  const filtered = useMemo(
+    () =>
+      actions.filter((a) => {
+        const q = query.trim().toLowerCase();
+        if (!q) return true;
+        return `${a.label} ${a.category}`.toLowerCase().includes(q);
+      }),
+    [actions, query]
+  );
 
   useEffect(() => {
     if (open) {
@@ -42,6 +106,15 @@ export function CommandPaletteModal({ open, actions, onClose }: CommandPaletteMo
 
   if (!open) return null;
 
+  const copyMathResult = () => {
+    if (!mathResult) return;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(mathResult.rawValue);
+    }
+    onNotify?.(`Результат «${mathResult.formatted}» скопирован в буфер обмена.`);
+    onClose();
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -54,10 +127,17 @@ export function CommandPaletteModal({ open, actions, onClose }: CommandPaletteMo
       setSelectedIndex((idx) =>
         filtered.length > 0 ? (idx - 1 + filtered.length) % filtered.length : 0
       );
-    } else if (e.key === 'Enter' && filtered[selectedIndex]) {
+    } else if (e.key === 'Enter') {
       e.preventDefault();
-      filtered[selectedIndex].onExecute();
-      onClose();
+      if (mathResult && filtered.length === 0) {
+        copyMathResult();
+      } else if (filtered[selectedIndex]) {
+        filtered[selectedIndex].onExecute();
+        onClose();
+      } else if (docHits[0]) {
+        docHits[0].onOpen();
+        onClose();
+      }
     }
   };
 
@@ -81,7 +161,7 @@ export function CommandPaletteModal({ open, actions, onClose }: CommandPaletteMo
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Поиск команды, документа или действия (Ctrl+K)..."
+            placeholder="Поиск команды, текста в документах или расчёт (=125000*1.2)..."
             aria-label="Поиск команд в палитре"
             className="flex-1 bg-transparent text-sm text-[#1E2430] placeholder:text-[#94A3B8] focus:outline-none"
           />
@@ -95,10 +175,73 @@ export function CommandPaletteModal({ open, actions, onClose }: CommandPaletteMo
           </button>
         </div>
 
-        <div className="max-h-80 overflow-y-auto py-1.5">
-          {filtered.length === 0 ? (
+        <div className="max-h-96 overflow-y-auto py-1.5">
+          {/* Live Instant Calculator */}
+          {mathResult && (
+            <div className="mx-2 mb-2 flex items-center justify-between gap-3 rounded-md border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Calculator className="h-4 w-4 shrink-0 text-[#107C41]" aria-hidden="true" />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-mono text-[#475569] truncate">
+                    {mathResult.expr} =
+                  </div>
+                  <div className="text-base font-bold font-mono tabular-nums text-[#107C41]">
+                    {mathResult.formatted}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={copyMathResult}
+                className="inline-flex items-center gap-1.5 rounded bg-[#107C41] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0D6635] shrink-0"
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Копировать</span>
+              </button>
+            </div>
+          )}
+
+          {/* Live Cross-Document Search Matches */}
+          {docHits.length > 0 && (
+            <div className="mb-1.5 border-b border-[#EEF1F5] pb-1.5">
+              <div className="px-4 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                Найдено в документах ({docHits.length})
+              </div>
+              {docHits.map((hit) => (
+                <button
+                  key={hit.id}
+                  type="button"
+                  onClick={() => {
+                    hit.onOpen();
+                    onClose();
+                  }}
+                  className="flex w-full items-start justify-between gap-3 px-4 py-2 text-left text-xs text-[#1E2430] hover:bg-[#F8FAFC]"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {hit.mode === 'word' ? (
+                      <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#185ABD]" />
+                    ) : hit.mode === 'excel' ? (
+                      <FileSpreadsheet className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#107C41]" />
+                    ) : (
+                      <Presentation className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#C43E1C]" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate">{hit.title}</div>
+                      <div className="text-[11px] text-[#64748B] truncate">{hit.snippet}</div>
+                    </div>
+                  </div>
+                  <span className="shrink-0 text-[10px] font-medium uppercase text-[#64748B]">
+                    {hit.mode === 'word' ? 'Word' : hit.mode === 'excel' ? 'Excel' : 'Слайды'}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Command Actions */}
+          {filtered.length === 0 && !mathResult && docHits.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-[#64748B]">
-              Команд по запросу «{query}» не найдено.
+              Команд и совпадений по запросу «{query}» не найдено.
             </div>
           ) : (
             filtered.map((action, idx) => {

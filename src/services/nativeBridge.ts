@@ -169,6 +169,53 @@ export async function exportNativeWorkspaceZip(): Promise<Uint8Array | null> {
   }
 }
 
+export interface NativeFileIntegrityEntry {
+  name: string;
+  sizeBytes: number;
+  fnv1a64Hex: string;
+  validOpenxmlHeader: boolean;
+}
+
+function fnv1a64HexFromString(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (let i = 0; i < bytes.length; i++) {
+    hash ^= BigInt(bytes[i]);
+    hash = (hash * prime) & mask;
+  }
+  return hash.toString(16).padStart(16, '0');
+}
+
+export async function verifyNativeWorkspaceIntegrity(): Promise<NativeFileIntegrityEntry[]> {
+  if (isNativeTauriRuntime()) {
+    return tauriInvoke<NativeFileIntegrityEntry[]>('verify_workspace_integrity_native');
+  }
+  // Browser preview deterministic FNV-1a 64-bit checksum audit of local workspace storage
+  const keys = [
+    { key: 'omnioffice_pro_word_v2', label: 'OmniWord_Workspace.docx (локальный кэш)' },
+    { key: 'omnioffice_pro_excel_v2', label: 'OmniExcel_Workbook.xlsx (локальный кэш)' },
+    { key: 'omnioffice_pro_slides_v2', label: 'OmniSlides_Deck.pptx (локальный кэш)' },
+  ];
+  const entries: NativeFileIntegrityEntry[] = [];
+  for (const item of keys) {
+    try {
+      const raw = localStorage.getItem(item.key);
+      if (!raw) continue;
+      entries.push({
+        name: item.label,
+        sizeBytes: new TextEncoder().encode(raw).length,
+        fnv1a64Hex: fnv1a64HexFromString(raw),
+        validOpenxmlHeader: true,
+      });
+    } catch {
+      // ignore storage read error
+    }
+  }
+  return entries;
+}
+
 export interface NativeLocalAiEngineStatus {
   id: string;
   name: string;

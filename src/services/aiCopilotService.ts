@@ -142,7 +142,7 @@ export async function probeLocalAiEngines(): Promise<NativeLocalAiEngineStatus[]
 
 function buildSystemPrompt(mode: 'word' | 'excel' | 'powerpoint'): string {
   if (mode === 'excel') {
-    return 'Ты встроенный ИИ-аналитик OmniExcel (209 формул на EN и RU: SUM/СУММ, SUMIFS, XLOOKUP/ПРОСМОТРX, VLOOKUP/ВПР, INDEX, MATCH, PMT/ПЛТ, XNPV, XIRR, FORECAST, CORREL, CONVERT, DEC2HEX, TEXTBEFORE, WORKDAY). Если просят формулу, выведи её первой строкой начиная с "=". Если просят таблицу — верни Markdown-таблицу с разделителем "|". Отвечай на русском языке.';
+    return 'Ты встроенный ИИ-аналитик OmniExcel (255 формул на EN и RU: SUM/СУММ, SUMIFS, XLOOKUP/ПРОСМОТРX, UNIQUE/УНИК, SORT/СОРТ, FILTER/ФИЛЬТР, VLOOKUP/ВПР, INDEX, MATCH, PMT/ПЛТ, XNPV, XIRR, FORECAST, CORREL, CONVERT, COMPLEX, TEXTSPLIT, WORKDAY). Если просят формулу, выведи её первой строкой начиная с "=". Если просят таблицу — верни Markdown-таблицу с разделителем "|". Отвечай на русском языке.';
   }
   if (mode === 'powerpoint') {
     return 'Ты встроенный ИИ-дизайнер OmniSlides. Если просят создать презентацию в JSON — верни валидный JSON-массив [{"title","subtitle","body","layout","notes"}] (layout: "title"|"bullets"|"kpi"|"timeline"|"chart"). Если один слайд — используй формат:\nЗАГОЛОВОК: ...\nПОДЗАГОЛОВОК: ...\nТЕЗИСЫ:\n• ...\n• ...\n• ...\nЗАМЕТКИ: ...';

@@ -11,7 +11,7 @@ use serde::Serialize;
 use std::fs;
 use storage::{atomic_write_bytes, list_workspace_files, resolve_workspace_dir, sanitize_filename, WorkspaceFileMeta};
 use tauri::AppHandle;
-use workspace_bundle::WorkspaceStats;
+use workspace_bundle::{FileIntegrityEntry, WorkspaceStats};
 use xlsx_native::NativeSheetPayload;
 
 #[derive(Debug, Serialize)]
@@ -108,6 +108,12 @@ fn export_workspace_zip_native(app: AppHandle) -> Result<Vec<u8>, String> {
 }
 
 #[tauri::command]
+fn verify_workspace_integrity_native(app: AppHandle) -> Result<Vec<FileIntegrityEntry>, String> {
+    let dir = resolve_workspace_dir(&app)?;
+    workspace_bundle::verify_workspace_integrity(&dir)
+}
+
+#[tauri::command]
 fn detect_local_ai_engines() -> Vec<LocalAiEngineStatus> {
     ai_local::detect_local_ai_engines()
 }
@@ -150,6 +156,7 @@ pub fn run() {
             build_pptx_native,
             inspect_workspace_stats_native,
             export_workspace_zip_native,
+            verify_workspace_integrity_native,
             detect_local_ai_engines,
             invoke_local_ai_native,
             launch_windows_copilot_native,

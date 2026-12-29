@@ -413,3 +413,61 @@ test('formulaEngine supports 200+ functions, Russian Excel aliases, precedent au
   assert.equal(gs.converged, true);
   assert.ok(Math.abs(gs.solutionValue - 1500) < 0.01);
 });
+
+test('formulaEngine supports 250+ functions including Dynamic Arrays, Complex, Hyperbolic, and Bond Finance', async () => {
+  const { EXCEL_FUNCTION_CATALOG } = await import('./formulaEngine');
+  assert.ok(EXCEL_FUNCTION_CATALOG.length >= 250, `Expected >=250 formulas, got ${EXCEL_FUNCTION_CATALOG.length}`);
+
+  const grid: Record<string, string> = {
+    A1: 'QA',
+    A2: 'UX',
+    A3: 'QA',
+    A4: 'Dev',
+    B1: '30',
+    B2: '10',
+    B3: '20',
+    B4: '40',
+    C1: '=UNIQUE(A1:A4)',
+    C2: '=SORT(B1:B4, 1)',
+    C3: '=FILTER(B1:B4, A1:A4, "QA")',
+    C4: '=ADDRESS(3, 2, 4)',
+    C5: '=INDIRECT("B4")',
+    C6: '=OFFSET(A1, 1, 1)',
+    C7: '=ROW(C7) + COLUMN(C7)',
+    C8: '=TEXTSPLIT("Win-Android-Rust", "-", 3)',
+    C9: '=COMPLEX(3, 4)',
+    C10: '=IMABS("3+4i")',
+    C11: '=IMCONJUGATE("3+4i")',
+    C12: '=BIN2HEX("11111111")',
+    C13: '=BITRSHIFT(16, 2)',
+    C14: '=FACTDOUBLE(6)',
+    C15: '=MULTINOMIAL(2, 3, 4)',
+    C16: '=ROUND(NORMSINV(0.975), 2)',
+    C17: '=DOLLARDE(1.02, 16)',
+    C18: '=ROUND(ERF(1), 4)',
+    C19: '=COMBINA(4, 3)',
+    C20: '=УНИК(A1:A4)',
+  };
+
+  assert.equal(evaluateCellValue('C1', grid), 'QA, UX, Dev');
+  assert.equal(evaluateCellValue('C2', grid), '10, 20, 30, 40');
+  assert.equal(evaluateCellValue('C3', grid), '30, 20');
+  assert.equal(evaluateCellValue('C4', grid), 'B3');
+  assert.equal(evaluateCellValue('C5', grid), '40');
+  assert.equal(evaluateCellValue('C6', grid), '10');
+  assert.equal(evaluateCellValue('C7', grid), '10');
+  assert.equal(evaluateCellValue('C8', grid), 'Rust');
+  assert.equal(evaluateCellValue('C9', grid), '3+4i');
+  assert.equal(evaluateCellValue('C10', grid), '5');
+  assert.equal(evaluateCellValue('C11', grid), '3-4i');
+  assert.equal(evaluateCellValue('C12', grid), 'FF');
+  assert.equal(evaluateCellValue('C13', grid), '4');
+  assert.equal(evaluateCellValue('C14', grid), '48');
+  assert.equal(evaluateCellValue('C15', grid), '1260');
+  assert.equal(evaluateCellValue('C16', grid), '1.96');
+  assert.equal(evaluateCellValue('C17', grid), '1.125');
+  assert.equal(evaluateCellValue('C18', grid), '0.8427');
+  assert.equal(evaluateCellValue('C19', grid), '20');
+  assert.equal(evaluateCellValue('C20', grid), 'QA, UX, Dev');
+});
+

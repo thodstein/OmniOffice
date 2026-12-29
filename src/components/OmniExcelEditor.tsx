@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlignCenter,
   AlignLeft,
   AlignRight,
   ArrowDownAZ,
   ArrowDownToLine,
+  ArrowLeftRight,
   ArrowUpZA,
   BarChart3,
   Bold,
@@ -19,6 +21,7 @@ import {
   Filter,
   Flame,
   Italic,
+  ListChecks,
   Lock,
   MessageSquarePlus,
   Pencil,
@@ -345,6 +348,12 @@ export function OmniExcelEditor({
   const [showNoteEditor, setShowNoteEditor] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [highlightPrecedents, setHighlightPrecedents] = useState(true);
+  const [showSparklines, setShowSparklines] = useState(false);
+  const [columnValidations, setColumnValidations] = useState<Record<string, string[]>>({
+    'sheet-budget:B': ['Инфраструктура', 'Инженерия', 'QA', 'UX', 'Резерв', 'Маркетинг'],
+  });
+  const [showValidationBar, setShowValidationBar] = useState(false);
+  const [validationDraft, setValidationDraft] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -969,6 +978,52 @@ export function OmniExcelEditor({
     }
   };
 
+  const handleFillSeriesDown = () => {
+    const parsed = parseCellRef(selectedCell);
+    if (!parsed) return;
+    const colL = colIndexToLetter(parsed.col);
+    const baseRaw = evaluateCellValue(selectedCell, grid, new Set(), namedRanges);
+    const startNum = Number(baseRaw.replace(',', '.'));
+    const baseNum = Number.isFinite(startNum) && baseRaw.trim() !== '' ? startNum : 1;
+    mutateGrid((prev) => {
+      const next = { ...prev };
+      for (let step = 0; step < 5; step += 1) {
+        const r = parsed.row + step;
+        if (r <= rows) next[`${colL}${r}`] = String(baseNum + step);
+      }
+      return next;
+    });
+    onNotify(`Заполнена серия чисел от ${baseNum} до ${baseNum + 4} в столбце ${colL}.`);
+  };
+
+  const handleTransposeActiveTable = () => {
+    let maxR = 1;
+    let maxC = 0;
+    for (let r = 1; r <= rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        const ref = `${colIndexToLetter(c)}${r}`;
+        if ((grid[ref] ?? '').trim() !== '') {
+          if (r > maxR) maxR = r;
+          if (c > maxC) maxC = c;
+        }
+      }
+    }
+    const newGrid: CellGrid = {};
+    for (let r = 1; r <= maxR; r += 1) {
+      for (let c = 0; c <= maxC; c += 1) {
+        const srcRef = `${colIndexToLetter(c)}${r}`;
+        const dstRef = `${colIndexToLetter(r - 1)}${c + 1}`;
+        newGrid[dstRef] = evaluateCellValue(srcRef, grid, new Set(), namedRanges);
+      }
+    }
+    const newId = `transpose-${Date.now()}`;
+    const neededCols = Math.max(cols, maxR);
+    if (neededCols > cols) setCols(Math.min(20, neededCols));
+    setSheets((prev) => [...prev, { id: newId, name: `Трансп. ${prev.length + 1}`, grid: newGrid }]);
+    setActiveSheetId(newId);
+    onNotify(`Создан транспонированный лист (${maxC + 1}×${maxR}).`);
+  };
+
   const visibleRowIndices = useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
     const result: number[] = [];
@@ -1220,6 +1275,15 @@ export function OmniExcelEditor({
 
             <button
               type="button"
+              onClick={handleFillSeriesDown}
+              title="Автозаполнение числовой прогрессией (1, 2, 3...) вниз"
+              className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap"
+            >
+              <span>Серия 1..N</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setRows((r) => Math.min(60, r + 5))}
               className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#334155] hover:bg-[#F3F4F6] whitespace-nowrap"
             >
@@ -1459,6 +1523,43 @@ export function OmniExcelEditor({
             </button>
             <button
               type="button"
+              onClick={() => {
+                const parsed = parseCellRef(selectedCell);
+                const colL = parsed ? colIndexToLetter(parsed.col) : 'B';
+                const existing = columnValidations[`${activeSheet.id}:${colL}`] || [];
+                setValidationDraft(existing.join(', '));
+                setShowValidationBar((v) => !v);
+              }}
+              aria-pressed={showValidationBar}
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1.5 font-medium ${
+                showValidationBar ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <ListChecks className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>Список (Валидация)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSparklines((v) => !v)}
+              aria-pressed={showSparklines}
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1.5 font-medium ${
+                showSparklines ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <Activity className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>Спарклайны</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleTransposeActiveTable}
+              title="Поменять строки и столбцы местами на новом листе"
+              className="inline-flex items-center gap-1 rounded px-2 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5 text-[#107C41]" />
+              <span>Транспонировать</span>
+            </button>
+            <button
+              type="button"
               onClick={handleExportJson}
               className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-1.5 font-medium text-[#334155] hover:bg-[#F3F4F6]"
             >
@@ -1522,6 +1623,17 @@ export function OmniExcelEditor({
               }`}
             >
               Гистограммы в ячейках
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSparklines((v) => !v)}
+              aria-pressed={showSparklines}
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1.5 font-medium ${
+                showSparklines ? 'bg-[#ECFDF5] text-[#107C41] font-semibold' : 'text-[#334155] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <Activity className="h-3.5 w-3.5" />
+              <span>Спарклайны строк</span>
             </button>
             <button
               type="button"
@@ -1678,6 +1790,56 @@ export function OmniExcelEditor({
         </div>
       )}
 
+      {/* Inline Data Validation Dropdown List Editor */}
+      {showValidationBar && (
+        <div className="no-print flex flex-wrap items-center gap-2 border-b border-[#CBD5E1] bg-[#ECFDF5]/70 px-3 py-1.5 text-xs">
+          <span className="font-semibold text-[#107C41]">
+            Выпадающий список для столбца {colIndexToLetter(parseCellRef(selectedCell)?.col ?? 1)}:
+          </span>
+          <input
+            type="text"
+            value={validationDraft}
+            onChange={(e) => setValidationDraft(e.target.value)}
+            placeholder="Значения через запятую (напр. В работе, Готово, Пауза)"
+            className="min-w-[240px] flex-1 rounded border border-[#107C41]/40 bg-white px-2 py-1 text-xs"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const colL = colIndexToLetter(parseCellRef(selectedCell)?.col ?? 1);
+              const key = `${activeSheet.id}:${colL}`;
+              const items = validationDraft
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              setColumnValidations((prev) => {
+                const next = { ...prev };
+                if (items.length > 0) next[key] = items;
+                else delete next[key];
+                return next;
+              });
+              setShowValidationBar(false);
+              onNotify(
+                items.length > 0
+                  ? `Включён выпадающий список (${items.length} знач.) для столбца ${colL}.`
+                  : `Валидация столбца ${colL} отключена.`
+              );
+            }}
+            className="rounded bg-[#107C41] px-2.5 py-1 font-semibold text-white hover:bg-[#0D6534]"
+          >
+            Применить
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowValidationBar(false)}
+            aria-label="Закрыть панель валидации"
+            className="rounded p-1 text-[#525C6E] hover:bg-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Formula Bar with Interactive fx Library Button & Live 200+ EN/RU Autocomplete */}
       <div className="relative flex items-center gap-2 border-b border-[#D8DDE6] bg-[#F8FAFC] px-3 py-1.5 text-xs">
         <span className="w-16 shrink-0 rounded border border-[#CBD5E1] bg-white px-2 py-1 text-center font-mono text-xs font-semibold text-[#107C41]">
@@ -1782,6 +1944,11 @@ export function OmniExcelEditor({
                   />
                 </th>
               ))}
+              {showSparklines && (
+                <th className="w-24 min-w-[96px] border border-[#CBD5E1] bg-[#ECFDF5] py-1.5 text-center font-mono text-[11px] font-semibold text-[#107C41] select-none">
+                  Тренд
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -1867,27 +2034,96 @@ export function OmniExcelEditor({
                           }`}
                         />
                       )}
-                      <input
-                        type="text"
-                        value={displayVal}
-                        onFocus={() => setSelectedCell(ref)}
-                        onChange={(e) => handleCellChange(ref, e.target.value)}
-                        onKeyDown={(e) => handleCellKeyDown(e, r, c)}
-                        onPaste={(e) => handlePasteTsv(e, r, c)}
-                        aria-label={`Ячейка ${ref}`}
-                        style={{
-                          color: computed.startsWith('#') ? '#B91C1C' : style.color,
-                          fontWeight: style.bold ? 700 : undefined,
-                          fontStyle: style.italic ? 'italic' : undefined,
-                          textAlign: style.align || (isNumeric && !isSelected && !showFormulasMode ? 'right' : 'left'),
-                        }}
-                        className={`relative z-10 w-full bg-transparent px-2 py-1.5 text-xs focus:outline-none tabular-nums ${
-                          raw.startsWith('=') && !isSelected ? 'font-medium' : ''
-                        } ${showFormulasMode && raw.startsWith('=') ? 'font-mono text-[#185ABD]' : ''}`}
-                      />
+                      {(() => {
+                        const colLetter = colIndexToLetter(c);
+                        const valOpts = r >= 2 && !raw.startsWith('=') ? columnValidations[`${activeSheet.id}:${colLetter}`] : undefined;
+                        if (valOpts && valOpts.length > 0 && isSelected) {
+                          return (
+                            <select
+                              value={valOpts.includes(raw) ? raw : ''}
+                              onChange={(e) => handleCellChange(ref, e.target.value)}
+                              aria-label={`Список значений для ${ref}`}
+                              className="relative z-10 w-full bg-white px-1.5 py-1.5 text-xs font-medium text-[#1E2430] focus:outline-none"
+                            >
+                              {!valOpts.includes(raw) && <option value="">{raw || 'Выберите...'}</option>}
+                              {valOpts.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          );
+                        }
+                        return (
+                          <input
+                            type="text"
+                            value={displayVal}
+                            onFocus={() => setSelectedCell(ref)}
+                            onChange={(e) => handleCellChange(ref, e.target.value)}
+                            onKeyDown={(e) => handleCellKeyDown(e, r, c)}
+                            onPaste={(e) => handlePasteTsv(e, r, c)}
+                            aria-label={`Ячейка ${ref}`}
+                            style={{
+                              color: computed.startsWith('#') ? '#B91C1C' : style.color,
+                              fontWeight: style.bold ? 700 : undefined,
+                              fontStyle: style.italic ? 'italic' : undefined,
+                              textAlign: style.align || (isNumeric && !isSelected && !showFormulasMode ? 'right' : 'left'),
+                            }}
+                            className={`relative z-10 w-full bg-transparent px-2 py-1.5 text-xs focus:outline-none tabular-nums ${
+                              raw.startsWith('=') && !isSelected ? 'font-medium' : ''
+                            } ${showFormulasMode && raw.startsWith('=') ? 'font-mono text-[#185ABD]' : ''}`}
+                          />
+                        );
+                      })()}
                     </td>
                   );
                 })}
+                {showSparklines && (
+                  <td className="border border-[#E2E5EC] bg-[#FAFCFB] px-2 py-1 text-center align-middle">
+                    {r === 1 ? (
+                      <span className="text-[10px] font-semibold text-[#107C41]">Спарклайн</span>
+                    ) : (
+                      (() => {
+                        const rowNums: number[] = [];
+                        for (let ci = 0; ci < cols; ci += 1) {
+                          const v = evaluateCellValue(`${colIndexToLetter(ci)}${r}`, grid, new Set(), namedRanges);
+                          const n = Number(v);
+                          if (v !== '' && !v.startsWith('#') && Number.isFinite(n)) rowNums.push(n);
+                        }
+                        if (rowNums.length < 2) return <span className="text-[10px] text-[#94A3B8]">—</span>;
+                        const minV = Math.min(...rowNums);
+                        const maxV = Math.max(...rowNums);
+                        const span = maxV - minV || 1;
+                        const pts = rowNums
+                          .map((v, idx) => {
+                            const x = 4 + (idx / (rowNums.length - 1)) * 68;
+                            const y = 18 - ((v - minV) / span) * 14;
+                            return `${x.toFixed(1)},${y.toFixed(1)}`;
+                          })
+                          .join(' ');
+                        const isUp = rowNums[rowNums.length - 1] >= rowNums[0];
+                        return (
+                          <svg width="76" height="22" viewBox="0 0 76 22" className="mx-auto block" aria-label={`Тренд строки ${r}`}>
+                            <polyline
+                              fill="none"
+                              stroke={isUp ? '#107C41' : '#DC2626'}
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              points={pts}
+                            />
+                            <circle
+                              cx={72}
+                              cy={18 - ((rowNums[rowNums.length - 1] - minV) / span) * 14}
+                              r="2.2"
+                              fill={isUp ? '#107C41' : '#DC2626'}
+                            />
+                          </svg>
+                        );
+                      })()
+                    )}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

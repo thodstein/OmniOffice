@@ -133,7 +133,7 @@ const DEFAULT_WORD_HTML = `<h1>Квартальный план и специфи
     </tr>
     <tr>
       <td><strong>OmniExcel</strong></td>
-      <td>209 формул (EN + RU), сводные таблицы, подбор параметра, 3 вида графиков</td>
+      <td>255 формул (EN + RU), спарклайны, валидация списков, сводные таблицы, 3 вида графиков</td>
       <td>.xlsx / .csv / .json</td>
       <td>Windows + Android</td>
     </tr>
@@ -348,6 +348,8 @@ export function OmniWordEditor({
   const [columnsCount, setColumnsCount] = useState<1 | 2>(1);
   const [footnoteCounter, setFootnoteCounter] = useState<number>(1);
   const [showSlashBar, setShowSlashBar] = useState<boolean>(false);
+  const [newMergeKey, setNewMergeKey] = useState('');
+  const [newMergeVal, setNewMergeVal] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imgInputRef = useRef<HTMLInputElement | null>(null);
@@ -1467,6 +1469,99 @@ export function OmniWordEditor({
                 >
                   Типографика «ёлочки»
                 </button>
+                <div className="h-5 w-px bg-[#E2E5EC]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { from, to } = editor.state.selection;
+                    if (from === to) {
+                      editor.chain().focus().setColor('#15803D').setUnderline().insertContent(' [новая правка] ').run();
+                    } else {
+                      editor.chain().focus().setColor('#15803D').setUnderline().run();
+                    }
+                    onNotify('Отмечено как вставка правки (зелёное подчёркивание).');
+                  }}
+                  title="Пометить выделенный текст как предлагаемую вставку"
+                  className="rounded border border-[#BBF7D0] bg-[#F0FDF4] px-2 py-1 text-[11px] font-semibold text-[#15803D] hover:bg-[#DCFCE7] whitespace-nowrap"
+                >
+                  + Правка
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { from, to } = editor.state.selection;
+                    if (from === to) {
+                      onNotify('Выделите фрагмент текста для пометки на удаление.');
+                      return;
+                    }
+                    editor.chain().focus().setColor('#DC2626').setStrike().run();
+                    onNotify('Фрагмент помечен на удаление (красное зачёркивание).');
+                  }}
+                  title="Пометить выделенный текст как предлагаемое удаление"
+                  className="rounded border border-[#FECACA] bg-[#FEF2F2] px-2 py-1 text-[11px] font-semibold text-[#DC2626] hover:bg-[#FEE2E2] whitespace-nowrap"
+                >
+                  − Удаление
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const doc = new DOMParser().parseFromString(editor.getHTML(), 'text/html');
+                    let acceptedCount = 0;
+                    // Remove red strikethrough deletions
+                    doc.querySelectorAll('s, del').forEach((el) => {
+                      const htmlStr = el.outerHTML.toLowerCase();
+                      if (htmlStr.includes('#dc2626') || htmlStr.includes('220, 38, 38') || el.closest('[style*="dc2626"], [style*="220, 38, 38"]')) {
+                        el.remove();
+                        acceptedCount += 1;
+                      }
+                    });
+                    // Finalize green tracked insertions (strip green color & underline)
+                    doc.querySelectorAll('span[style*="15803d"], span[style*="21, 128, 61"]').forEach((el) => {
+                      const parentU = el.closest('u');
+                      const txt = el.textContent || '';
+                      if (parentU) {
+                        parentU.replaceWith(doc.createTextNode(txt));
+                      } else {
+                        el.replaceWith(doc.createTextNode(txt));
+                      }
+                      acceptedCount += 1;
+                    });
+                    editor.commands.setContent(doc.body.innerHTML);
+                    extractHeadingsFromEditor(editor);
+                    setPlainTextSnapshot(editor.getText());
+                    onNotify(
+                      acceptedCount > 0
+                        ? `Приняты все исправления в документе (${acceptedCount}).`
+                        : 'Активных исправлений для принятия не найдено.'
+                    );
+                  }}
+                  className="rounded bg-[#185ABD] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#144A9C] whitespace-nowrap"
+                >
+                  Принять правки
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { from, to } = editor.state.selection;
+                    if (from === to) {
+                      onNotify('Выделите текст, чтобы переключить регистр (АА / аа / Аа).');
+                      return;
+                    }
+                    const sel = editor.state.doc.textBetween(from, to, ' ');
+                    const nextText =
+                      sel === sel.toUpperCase()
+                        ? sel.toLowerCase()
+                        : sel === sel.toLowerCase()
+                          ? sel.charAt(0).toUpperCase() + sel.slice(1).toLowerCase()
+                          : sel.toUpperCase();
+                    editor.chain().focus().insertContentAt({ from, to }, nextText).run();
+                    onNotify('Регистр выделенного текста переключён.');
+                  }}
+                  title="Переключить регистр выделенного текста (АА / аа / Аа)"
+                  className="rounded border border-[#CBD5E1] bg-white px-2 py-1 font-mono text-[11px] font-semibold text-[#334155] hover:bg-[#F1F5F9]"
+                >
+                  Аа
+                </button>
                 <div className="ml-auto hidden sm:flex items-center gap-2 font-mono text-[11px] tabular-nums text-[#525C6E]">
                   <span>Слов: {stats.words}</span>
                   <span>·</span>
@@ -1657,6 +1752,36 @@ export function OmniWordEditor({
               >
                 Заменить все поля
               </button>
+              <div className="inline-flex items-center gap-1 border-l border-[#93C5FD] pl-2">
+                <input
+                  type="text"
+                  value={newMergeKey}
+                  onChange={(e) => setNewMergeKey(e.target.value)}
+                  placeholder="Новое поле"
+                  className="w-24 rounded border border-[#93C5FD] bg-white px-1.5 py-0.5 text-[11px]"
+                />
+                <input
+                  type="text"
+                  value={newMergeVal}
+                  onChange={(e) => setNewMergeVal(e.target.value)}
+                  placeholder="Значение"
+                  className="w-24 rounded border border-[#93C5FD] bg-white px-1.5 py-0.5 text-[11px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const k = newMergeKey.trim();
+                    if (!k) return;
+                    setMergeFields((prev) => ({ ...prev, [k]: newMergeVal.trim() || '—' }));
+                    setNewMergeKey('');
+                    setNewMergeVal('');
+                    onNotify(`Добавлено поле слияния {{${k}}}.`);
+                  }}
+                  className="rounded border border-[#185ABD] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#185ABD] hover:bg-[#DBEAFE]"
+                >
+                  + Поле
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowMailMerge(false)}
@@ -1805,6 +1930,33 @@ export function OmniWordEditor({
                   .insertContent(
                     '<table><tbody><tr><th>Этап</th><th>Описание</th><th>Срок</th><th>Сумма, ₽</th></tr><tr><td>1</td><td>Анализ и проектирование</td><td>5 дн.</td><td>45 000</td></tr><tr><td>2</td><td>Реализация и сдача</td><td>10 дн.</td><td>120 000</td></tr></tbody></table>'
                   )
+                  .run(),
+            },
+            {
+              label: 'Инфо-блок',
+              run: () =>
+                editor
+                  .chain()
+                  .focus()
+                  .insertContent('<blockquote><p><strong>Справка:</strong> Ключевой контекст и вводные данные по разделу.</p></blockquote><p></p>')
+                  .run(),
+            },
+            {
+              label: 'Риск / Внимание',
+              run: () =>
+                editor
+                  .chain()
+                  .focus()
+                  .insertContent('<blockquote><p><strong>Внимание (риск):</strong> Укажите критические ограничения и план митигации.</p></blockquote><p></p>')
+                  .run(),
+            },
+            {
+              label: 'Итог / Решение',
+              run: () =>
+                editor
+                  .chain()
+                  .focus()
+                  .insertContent('<blockquote><p><strong>Принятое решение:</strong> Ответственный — срок исполнения — ожидаемый KPI.</p></blockquote><p></p>')
                   .run(),
             },
           ].map((blk) => (
