@@ -1,8 +1,34 @@
 import { isNativeTauriRuntime } from './nativeBridge';
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '2.0.0';
 const AUTO_UPDATE_STORAGE_KEY = 'omnioffice_autoupdate_v1';
 const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._-]{1,64}$/;
+
+export function parseSha256Sums(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of (raw || '').split(/\r?\n/)) {
+    const m = line.trim().match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
+    if (m) out[m[2].trim()] = m[1].toLowerCase();
+  }
+  return out;
+}
+
+export async function computeSha256Hex(buffer: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function verifyBufferSha256(
+  buffer: ArrayBuffer,
+  expectedHex: string
+): Promise<boolean> {
+  const clean = (expectedHex || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(clean)) return false;
+  const actual = await computeSha256Hex(buffer);
+  return actual === clean;
+}
 
 export interface ReleaseAssetInfo {
   name: string;

@@ -252,6 +252,10 @@ export default function App() {
     });
   }, []);
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkChrome);
+  }, [darkChrome]);
+
   const handleSendTableToWord = useCallback(
     (htmlTable: string) => {
       setIncomingWordAppend({ id: `tbl-${Date.now()}`, html: htmlTable });

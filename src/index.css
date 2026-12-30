@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
@@ -15,6 +16,15 @@
     --border-hairline: #E2E5EC;
     --ink-primary: #1E2430;
     --ink-muted: #525C6E;
+  }
+
+  .dark {
+    --surface-canvas: #0F172A;
+    --surface-ribbon: #1E293B;
+    --surface-card: #1E293B;
+    --border-hairline: #334155;
+    --ink-primary: #F1F5F9;
+    --ink-muted: #94A3B8;
   }
 
   body {

@@ -49,6 +49,7 @@ import {
   type NativeLocalAiEngineStatus,
 } from '../services/nativeBridge';
 import type { SlideDocumentItem } from '../utils/openXmlCodecs';
+import { AiAgentPlannerCard } from './AiAgentPlannerCard';
 
 interface AiCopilotPanelProps {
   open: boolean;
@@ -252,7 +253,7 @@ export function AiCopilotPanel({
   onNotify,
 }: AiCopilotPanelProps) {
   const [settings, setSettings] = useState<AiCopilotSettings>(() => loadAiSettings());
-  const [panelTab, setPanelTab] = useState<'chat' | 'studio'>('chat');
+  const [panelTab, setPanelTab] = useState<'chat' | 'studio' | 'agent'>('chat');
   const [showSettings, setShowSettings] = useState(false);
   const [showPromptLibrary, setShowPromptLibrary] = useState(false);
   const [customPrompts, setCustomPrompts] = useState<SavedPromptItem[]>(() => loadCustomPrompts());
@@ -767,9 +768,9 @@ export function AiCopilotPanel({
         })}
       </div>
 
-      {/* Mode Switcher: Live Chat vs 10 Dedicated AI Studio Workflows */}
+      {/* Mode Switcher: Live Chat vs AI Studio vs Agent Planner */}
       <div
-        className={`grid grid-cols-2 border-b text-xs font-semibold ${
+        className={`grid grid-cols-3 border-b text-[11px] font-semibold ${
           darkChrome ? 'border-[#334155] bg-[#0F172A]' : 'border-[#E2E8F0] bg-white'
         }`}
       >
@@ -782,7 +783,7 @@ export function AiCopilotPanel({
               : 'border-transparent opacity-70 hover:opacity-100'
           }`}
         >
-          Чат и быстрые команды
+          Чат
         </button>
         <button
           type="button"
@@ -794,6 +795,17 @@ export function AiCopilotPanel({
           }`}
         >
           ИИ-Студия (18)
+        </button>
+        <button
+          type="button"
+          onClick={() => setPanelTab('agent')}
+          className={`py-2 text-center border-b-2 transition-colors ${
+            panelTab === 'agent'
+              ? 'border-[#185ABD] text-[#185ABD]'
+              : 'border-transparent opacity-70 hover:opacity-100'
+          }`}
+        >
+          Агент (План)
         </button>
       </div>
 
@@ -1089,7 +1101,17 @@ export function AiCopilotPanel({
         </div>
       )}
 
-      {panelTab === 'studio' ? (
+      {panelTab === 'agent' ? (
+        <AiAgentPlannerCard
+          darkChrome={darkChrome}
+          getCrossSuiteContext={getCrossSuiteContext}
+          onSwitchMode={onSwitchMode}
+          onInsertWordHtml={onInsertWordHtml}
+          onInsertExcelFormula={onInsertExcelFormula}
+          onAppendSlide={onAppendSlide}
+          onNotify={onNotify}
+        />
+      ) : panelTab === 'studio' ? (
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
           <div className="text-[11px] opacity-80 leading-relaxed">
             18 встроенных ИИ-инструментов OmniOffice (Word, Mail Merge, Excel 450+/SQL/ToolPak/CAS, PowerPoint, Cross-Suite отчёты, Mermaid SmartArt, Release Notes и Веб-поиск Google). Результат вставляется в 1 клик.

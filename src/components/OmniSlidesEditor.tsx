@@ -63,6 +63,7 @@ import { buildSlidesPdfBlob } from '../utils/pdfReaderDonor';
 import { generateBarcodeDataUrl, type BarcodeFormatType } from '../utils/mailMergeDonor';
 import { captureElementToPngDataUrl } from '../utils/offlineOcrDonor';
 import { analyzeSlideContrastAndPalette } from '../utils/wave6Donors';
+import { SlidesKonvaCanvasModal } from './SlidesKonvaCanvasModal';
 
 export interface SlidesDeckState {
   title: string;
@@ -525,6 +526,7 @@ export function OmniSlidesEditor({
   const [showSlideQr, setShowSlideQr] = useState(false);
   const [slideQrText, setSlideQrText] = useState('https://omnioffice.app');
   const [showSlideBarcode, setShowSlideBarcode] = useState(false);
+  const [showKonvaModal, setShowKonvaModal] = useState(false);
   const [slideBarcodeValue, setSlideBarcodeValue] = useState('OMNIOFFICE-2026');
   const [slideBarcodeFormat, setSlideBarcodeFormat] = useState<BarcodeFormatType>('CODE128');
   const [isSlideTtsBusy, setIsSlideTtsBusy] = useState(false);
@@ -1568,6 +1570,15 @@ export function OmniSlidesEditor({
               >
                 <Barcode className="h-3.5 w-3.5 text-[#C43E1C]" />
                 <span>Штрихкод</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowKonvaModal(true)}
+                className="inline-flex items-center gap-1.5 rounded border border-[#464775] bg-[#F5F5FA] px-2.5 py-1.5 font-semibold text-[#464775] hover:bg-[#E8E8F4]"
+                title="Свободный векторный холст Konva: фигуры, поворот, анимации, экспорт PNG 2×"
+              >
+                <PenTool className="h-3.5 w-3.5" />
+                <span>Холст Konva</span>
               </button>
               {onAskAiForDeck && (
                 <button
@@ -2686,6 +2697,19 @@ export function OmniSlidesEditor({
           </div>
         </div>
       )}
+
+      <SlidesKonvaCanvasModal
+        open={showKonvaModal}
+        slideTitle={activeSlide?.title || docTitle}
+        accentHex={theme.accentHex}
+        onClose={() => setShowKonvaModal(false)}
+        onInsertPngToSlide={(pngDataUrl) => {
+          updateActiveSlide({ imageDataUrl: pngDataUrl });
+          setShowKonvaModal(false);
+          onNotify('Векторная композиция Konva (PNG 2×) вставлена на текущий слайд.');
+        }}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

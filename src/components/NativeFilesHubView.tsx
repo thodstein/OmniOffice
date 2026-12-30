@@ -36,6 +36,8 @@ import { buildRichDocxBlob } from '../utils/richDocxCodec';
 import { recognizeImageOfflineOcr } from '../utils/offlineOcrDonor';
 import { sanitizeOfficeHtml } from '../utils/structuredDataDonor';
 import { AutoUpdateCard } from './AutoUpdateCard';
+import { PdfStudioProModal } from './PdfStudioProModal';
+import { VaultAndLanSyncCard } from './VaultAndLanSyncCard';
 
 interface NativeFilesHubViewProps {
   onOpenNativeBytes: (fileName: string, bytes: Uint8Array) => void;
@@ -86,6 +88,7 @@ export function NativeFilesHubView({
   const [isConvertingPdfToWord, setIsConvertingPdfToWord] = useState(false);
   const [isRunningHubOcr, setIsRunningHubOcr] = useState(false);
   const [hubOcrProgress, setHubOcrProgress] = useState(0);
+  const [showPdfProModal, setShowPdfProModal] = useState(false);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const pdfToWordInputRef = useRef<HTMLInputElement | null>(null);
   const ocrToWordInputRef = useRef<HTMLInputElement | null>(null);
@@ -229,10 +232,10 @@ export function NativeFilesHubView({
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 space-y-8 pb-24 md:pb-8">
       {/* Section 1: Native Rust + Tauri v2 Windows & Android Build */}
-      <section className="rounded-lg border border-[#D8DDE6] bg-white p-6 space-y-5">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between border-b border-[#E2E5EC] pb-5">
+      <section className="rounded-lg border border-[#D8DDE6] dark:border-[#334155] bg-white dark:bg-[#1E293B] p-6 space-y-5">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between border-b border-[#E2E5EC] dark:border-[#334155] pb-5">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2 text-xs text-[#525C6E]">
+            <div className="flex items-center gap-2 text-xs text-[#525C6E] dark:text-[#94A3B8]">
               <span>Rust + Tauri v2</span>
               <span aria-hidden="true">·</span>
               <span>Windows (.exe / .msi)</span>
@@ -241,10 +244,10 @@ export function NativeFilesHubView({
               <span aria-hidden="true">·</span>
               <span>Без Google Play Services</span>
             </div>
-            <h1 className="font-display text-xl font-bold tracking-tight text-[#1E2430]">
+            <h1 className="font-display text-xl font-bold tracking-tight text-[#1E2430] dark:text-[#F1F5F9]">
               Нативное приложение OmniOffice на Rust (минимум ОЗУ)
             </h1>
-            <p className="max-w-3xl text-sm leading-relaxed text-[#475569]">
+            <p className="max-w-3xl text-sm leading-relaxed text-[#475569] dark:text-[#CBD5E1]">
               В проект встроен полноценный Rust-бэкенд (<code className="font-mono text-xs">src-tauri/</code>) с
               потоковым OpenXML-парсером (<code className="font-mono text-xs">quick-xml</code> +{' '}
               <code className="font-mono text-xs">zip</code>) и атомарным сохранением файлов на диск.
@@ -275,16 +278,16 @@ export function NativeFilesHubView({
 
         {/* Concrete Build Methods Grid */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          <div className="space-y-2 border-t border-[#E2E5EC] pt-4 lg:border-t-0 lg:pt-0">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#1E2430]">
+          <div className="space-y-2 border-t border-[#E2E5EC] dark:border-[#334155] pt-4 lg:border-t-0 lg:pt-0">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#1E2430] dark:text-[#F1F5F9]">
               <Laptop className="h-4 w-4 text-[#185ABD]" aria-hidden="true" />
               <span>1. Windows (.exe / .msi)</span>
             </div>
-            <p className="text-xs leading-relaxed text-[#525C6E]">
+            <p className="text-xs leading-relaxed text-[#525C6E] dark:text-[#94A3B8]">
               Распакуйте <code className="font-mono">OmniOffice_Rust_Win_Android.zip</code> и запустите
               скрипт в PowerShell (нужны Rust и Node.js):
             </p>
-            <pre className="overflow-x-auto rounded bg-[#F8FAFC] border border-[#E2E5EC] px-3 py-2 font-mono text-[11px] text-[#1E2430]">
+            <pre className="overflow-x-auto rounded bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E5EC] dark:border-[#334155] px-3 py-2 font-mono text-[11px] text-[#1E2430] dark:text-[#E2E8F0]">
               .\build-windows.ps1
             </pre>
             <p className="text-[11px] text-[#64748B]">
@@ -292,15 +295,15 @@ export function NativeFilesHubView({
             </p>
           </div>
 
-          <div className="space-y-2 border-t border-[#E2E5EC] pt-4 lg:border-t-0 lg:border-l lg:pl-6 lg:pt-0">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#1E2430]">
+          <div className="space-y-2 border-t border-[#E2E5EC] dark:border-[#334155] pt-4 lg:border-t-0 lg:border-l lg:pl-6 lg:pt-0">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#1E2430] dark:text-[#F1F5F9]">
               <Smartphone className="h-4 w-4 text-[#107C41]" aria-hidden="true" />
               <span>2. Android (.apk без GMS)</span>
             </div>
-            <p className="text-xs leading-relaxed text-[#525C6E]">
+            <p className="text-xs leading-relaxed text-[#525C6E] dark:text-[#94A3B8]">
               Сборка чистого Android APK для ARM64/ARMv7 с нативным Rust-ядром через Tauri v2 Mobile:
             </p>
-            <pre className="overflow-x-auto rounded bg-[#F8FAFC] border border-[#E2E5EC] px-3 py-2 font-mono text-[11px] text-[#1E2430]">
+            <pre className="overflow-x-auto rounded bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E5EC] dark:border-[#334155] px-3 py-2 font-mono text-[11px] text-[#1E2430] dark:text-[#E2E8F0]">
               ./build-android.sh
             </pre>
             <p className="text-[11px] text-[#64748B]">
@@ -308,16 +311,16 @@ export function NativeFilesHubView({
             </p>
           </div>
 
-          <div className="space-y-2 border-t border-[#E2E5EC] pt-4 lg:border-t-0 lg:border-l lg:pl-6 lg:pt-0">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#1E2430]">
+          <div className="space-y-2 border-t border-[#E2E5EC] dark:border-[#334155] pt-4 lg:border-t-0 lg:border-l lg:pl-6 lg:pt-0">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#1E2430] dark:text-[#F1F5F9]">
               <Terminal className="h-4 w-4 text-[#464775]" aria-hidden="true" />
               <span>3. Автосборка .exe и .apk на GitHub</span>
             </div>
-            <p className="text-xs leading-relaxed text-[#525C6E]">
+            <p className="text-xs leading-relaxed text-[#525C6E] dark:text-[#94A3B8]">
               Если не хотите ставить Rust и Android SDK на свой ПК: загрузите архив в свой репозиторий
               GitHub. Внутри уже есть workflow:
             </p>
-            <pre className="whitespace-pre-wrap break-all rounded bg-[#F8FAFC] border border-[#E2E5EC] px-3 py-2 font-mono text-[11px] leading-snug text-[#1E2430]">
+            <pre className="whitespace-pre-wrap break-all rounded bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E5EC] dark:border-[#334155] px-3 py-2 font-mono text-[11px] leading-snug text-[#1E2430] dark:text-[#E2E8F0]">
               .github/workflows/build-windows-android.yml
             </pre>
             <p className="text-[11px] text-[#64748B]">
@@ -329,8 +332,8 @@ export function NativeFilesHubView({
 
         {/* Real Runtime Inspection */}
         {runtime && (
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-[#E2E5EC] pt-4 text-xs text-[#525C6E]">
-            <span className="inline-flex items-center gap-1.5 font-medium text-[#1E2430]">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-[#E2E5EC] dark:border-[#334155] pt-4 text-xs text-[#525C6E] dark:text-[#94A3B8]">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[#1E2430] dark:text-[#F1F5F9]">
               <Cpu className="h-3.5 w-3.5 text-[#185ABD]" aria-hidden="true" />
               <span>Текущая среда: {runtime.engine}</span>
             </span>
@@ -343,12 +346,15 @@ export function NativeFilesHubView({
       {/* Section 1B: GitHub Releases & In-App Auto-Updater */}
       <AutoUpdateCard onNotify={onNotify} />
 
+      {/* Section 1C: Encrypted Vault (AES-256-GCM) & Real CRDT/LAN Sync (Yjs + WebSocket) */}
+      <VaultAndLanSyncCard onNotify={onNotify} />
+
       {/* Section 2: Native Local Disk Files (Rust FS) */}
-      <section className="rounded-lg border border-[#D8DDE6] bg-white p-6 space-y-4">
+      <section className="rounded-lg border border-[#D8DDE6] dark:border-[#334155] bg-white dark:bg-[#1E293B] p-6 space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2">
             <HardDrive className="h-4 w-4 text-[#185ABD]" aria-hidden="true" />
-            <h2 className="font-display text-base font-semibold text-[#1E2430]">
+            <h2 className="font-display text-base font-semibold text-[#1E2430] dark:text-[#F1F5F9]">
               Локальные документы на диске (Documents/OmniOffice)
             </h2>
           </div>
@@ -394,7 +400,7 @@ export function NativeFilesHubView({
                   {integrityReport.map((item) => (
                     <tr key={item.name}>
                       <td className="py-1.5 pr-3 font-medium text-[#1E2430]">{item.name}</td>
-                      <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-[#475569]">
+                      <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-[#475569] dark:text-[#CBD5E1]">
                         {formatBytes(item.sizeBytes)}
                       </td>
                       <td className="py-1.5 pr-3 font-mono text-[#166534]">{item.fnv1a64Hex}</td>
@@ -414,7 +420,7 @@ export function NativeFilesHubView({
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[#E2E5EC] text-[#525C6E]">
+                  <tr className="border-b border-[#E2E5EC] text-[#525C6E] dark:text-[#94A3B8]">
                     <th className="py-2 pr-4 font-medium">Файл</th>
                     <th className="py-2 pr-4 font-medium">Формат</th>
                     <th className="py-2 pr-4 font-medium text-right">Размер</th>
@@ -425,8 +431,8 @@ export function NativeFilesHubView({
                   {nativeFiles.map((file) => (
                     <tr key={file.path} className="hover:bg-[#F8FAFC]">
                       <td className="py-2.5 pr-4 font-medium text-[#1E2430]">{file.name}</td>
-                      <td className="py-2.5 pr-4 font-mono text-[#525C6E]">.{file.extension}</td>
-                      <td className="py-2.5 pr-4 text-right font-mono tabular-nums text-[#525C6E]">
+                      <td className="py-2.5 pr-4 font-mono text-[#525C6E] dark:text-[#94A3B8]">.{file.extension}</td>
+                      <td className="py-2.5 pr-4 text-right font-mono tabular-nums text-[#525C6E] dark:text-[#94A3B8]">
                         {formatBytes(file.sizeBytes)}
                       </td>
                       <td className="py-2.5 text-right space-x-2">
@@ -452,12 +458,12 @@ export function NativeFilesHubView({
               </table>
             </div>
           ) : (
-            <p className="text-xs text-[#525C6E]">
+            <p className="text-xs text-[#525C6E] dark:text-[#94A3B8]">
               В локальной папке Documents/OmniOffice пока нет сохранённых файлов. Сохраните документ из Word, Excel или PowerPoint — он появится здесь автоматически.
             </p>
           )
         ) : (
-          <p className="text-xs leading-relaxed text-[#525C6E]">
+          <p className="text-xs leading-relaxed text-[#525C6E] dark:text-[#94A3B8]">
             Сейчас открыт веб-предпросмотр: все правки автоматически сохраняются локально в памяти браузера, а импорт/экспорт файлов{' '}
             <code className="font-mono">.docx</code>, <code className="font-mono">.xlsx</code>,{' '}
             <code className="font-mono">.pptx</code> доступен прямо в редакторе. После сборки Windows{' '}
@@ -468,11 +474,11 @@ export function NativeFilesHubView({
       </section>
 
       {/* Section 3: Optional Google Drive Sync (Non-blocking) */}
-      <section className="rounded-lg border border-[#D8DDE6] bg-white p-6 space-y-4">
+      <section className="rounded-lg border border-[#D8DDE6] dark:border-[#334155] bg-white dark:bg-[#1E293B] p-6 space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2">
             <FolderOpen className="h-4 w-4 text-[#185ABD]" aria-hidden="true" />
-            <h2 className="font-display text-base font-semibold text-[#1E2430]">
+            <h2 className="font-display text-base font-semibold text-[#1E2430] dark:text-[#F1F5F9]">
               Google Диск — папка OmniOffice (опционально)
             </h2>
           </div>
@@ -517,7 +523,7 @@ export function NativeFilesHubView({
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[#E2E5EC] text-[#525C6E]">
+                  <tr className="border-b border-[#E2E5EC] text-[#525C6E] dark:text-[#94A3B8]">
                     <th className="py-2 pr-4 font-medium">Файл на Google Диске</th>
                     <th className="py-2 pr-4 font-medium">Изменён</th>
                     <th className="py-2 text-right font-medium">Действия</th>
@@ -541,7 +547,7 @@ export function NativeFilesHubView({
                             <span>{file.name}</span>
                           </span>
                         </td>
-                        <td className="py-2.5 pr-4 font-mono tabular-nums text-[#525C6E]">
+                        <td className="py-2.5 pr-4 font-mono tabular-nums text-[#525C6E] dark:text-[#94A3B8]">
                           {file.modifiedTime
                             ? new Date(file.modifiedTime).toLocaleDateString('ru-RU')
                             : '—'}
@@ -570,24 +576,24 @@ export function NativeFilesHubView({
               </table>
             </div>
           ) : (
-            <p className="text-xs text-[#525C6E]">
+            <p className="text-xs text-[#525C6E] dark:text-[#94A3B8]">
               Подключено. Нажмите «Сохранить документы + Rust-код на Диск», чтобы создать папку{' '}
               <strong>OmniOffice</strong> и выгрузить туда рабочие файлы и исходники.
             </p>
           )
         ) : (
-          <p className="text-xs text-[#525C6E]">
+          <p className="text-xs text-[#525C6E] dark:text-[#94A3B8]">
             Google Диск не обязателен — приложение полностью работает локально. При желании подключите Диск, чтобы выгрузить рабочие файлы и архив Rust-исходников в папку <strong>Мой диск / OmniOffice</strong>.
           </p>
         )}
       </section>
 
       {/* Section 4: PDF Studio (pdf-lib) */}
-      <section className="rounded-lg border border-[#D8DDE6] bg-white p-6 space-y-4">
+      <section className="rounded-lg border border-[#D8DDE6] dark:border-[#334155] bg-white dark:bg-[#1E293B] p-6 space-y-4">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4 text-[#C43E1C]" aria-hidden="true" />
-            <h2 className="font-display text-base font-semibold text-[#1E2430]">
+            <h2 className="font-display text-base font-semibold text-[#1E2430] dark:text-[#F1F5F9]">
               PDF-Студия (pdf-lib): Склейка + Водяной знак + Нумерация
             </h2>
           </div>
@@ -595,7 +601,7 @@ export function NativeFilesHubView({
             100% локально · бинарный PDF
           </span>
         </div>
-        <p className="text-xs leading-relaxed text-[#525C6E]">
+        <p className="text-xs leading-relaxed text-[#525C6E] dark:text-[#94A3B8]">
           Объединяйте несколько <code className="font-mono">.pdf</code> документов в один файл, ставьте диагональный водяной знак (латиница/штамп) и добавляйте сквозную нумерацию страниц прямо на устройстве без загрузки на сервер.
         </p>
         <input
@@ -640,6 +646,14 @@ export function NativeFilesHubView({
           >
             <FileCheck2 className="h-3.5 w-3.5 text-[#185ABD]" aria-hidden="true" />
             <span>Выбрать PDF-файлы ({pdfFiles.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowPdfProModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#464775] px-3 py-1.5 font-semibold text-white hover:bg-[#373861]"
+          >
+            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>PDF-Студия Pro (Редактор)</span>
           </button>
           <button
             type="button"
@@ -715,17 +729,52 @@ export function NativeFilesHubView({
       </section>
 
       {/* Section 5: Integrated Open-Source Donor Engines */}
-      <section className="rounded-lg border border-[#D8DDE6] bg-white p-6 space-y-4">
+      <section className="rounded-lg border border-[#D8DDE6] dark:border-[#334155] bg-white dark:bg-[#1E293B] p-6 space-y-4">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-          <h2 className="font-display text-base font-semibold text-[#1E2430]">
+          <h2 className="font-display text-base font-semibold text-[#1E2430] dark:text-[#F1F5F9]">
             Интегрированные Open-Source доноры (ядро OmniOffice)
           </h2>
           <span className="font-mono text-[11px] font-semibold text-[#185ABD]">
-            31 промышленных движков
+            38 промышленных движков
           </span>
         </div>
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 text-xs">
           {[
+            {
+              name: '@tanstack/react-virtual',
+              role: 'Excel · 100 000 строк (v2.0)',
+              desc: 'Виртуализация DOM с плавной прокруткой на 100K строк, фильтрацией, поиском и экспортом CSV без тормозов.',
+            },
+            {
+              name: 'Konva (konva)',
+              role: 'Slides · Векторный холст (v2.0)',
+              desc: 'Свободный векторный холст для фигур, поворота, масштабирования Transformer, анимаций Tween и экспорта PNG 2×.',
+            },
+            {
+              name: 'Yjs + y-indexeddb',
+              role: 'Синхронизация · CRDT (v2.0)',
+              desc: 'Конфликт-свободная совместная работа с локальным хранилищем IndexedDB и очередью офлайн-изменений.',
+            },
+            {
+              name: 'WebSocket Server (ws)',
+              role: 'LAN Sync · Реальное время (v2.0)',
+              desc: 'Встроенный сервер комнат /lan-sync на том же порту для прямой синхронизации ПК и телефона без облака.',
+            },
+            {
+              name: 'MiniSearch (minisearch)',
+              role: 'Поиск · Полнотекстовый RU/EN (v2.0)',
+              desc: 'Мгновенный нечёткий префиксный поиск сразу по документам Word, книгам Excel, слайдам и сейфу.',
+            },
+            {
+              name: 'AES-256-GCM + Argon2id',
+              role: 'Сейф · Zero-Cloud (v2.0)',
+              desc: 'Нативное шифрование в Rust и Web Crypto (PBKDF2-SHA256) в переносимый контейнер .omnivault с проверкой GCM.',
+            },
+            {
+              name: 'Zod (zod)',
+              role: 'Безопасность · Схемы API/WS (v2.0)',
+              desc: 'Строгая runtime-валидация всех входящих запросов ИИ-агента и сообщений LAN WebSocket на сервере.',
+            },
             {
               name: 'AlaSQL (alasql)',
               role: 'Excel · SQL / Power Query',
@@ -884,17 +933,23 @@ export function NativeFilesHubView({
           ].map((donor) => (
             <div
               key={donor.name}
-              className="rounded-md border border-[#E2E5EC] bg-[#F8FAFC] p-3 space-y-1"
+              className="rounded-md border border-[#E2E5EC] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#0F172A] p-3 space-y-1"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-[#1E2430]">{donor.name}</span>
+                <span className="font-semibold text-[#1E2430] dark:text-[#F1F5F9]">{donor.name}</span>
               </div>
               <div className="font-mono text-[10px] font-semibold text-[#185ABD]">{donor.role}</div>
-              <p className="text-[11px] leading-relaxed text-[#525C6E]">{donor.desc}</p>
+              <p className="text-[11px] leading-relaxed text-[#525C6E] dark:text-[#94A3B8]">{donor.desc}</p>
             </div>
           ))}
         </div>
       </section>
+
+      <PdfStudioProModal
+        open={showPdfProModal}
+        onClose={() => setShowPdfProModal(false)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

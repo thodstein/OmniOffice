@@ -120,6 +120,8 @@ import {
   renderHighlightedCodeBlockHtml,
   type HighlightLangId,
 } from '../utils/wave6Donors';
+import { WordProModal } from './WordProModal';
+import { applyTypographyFixes } from '../utils/wordProEngine';
 
 export interface WordCommentItem {
   id: string;
@@ -452,6 +454,9 @@ export function OmniWordEditor({
   const [showCodeBar, setShowCodeBar] = useState(false);
   const [codeLang, setCodeLang] = useState<HighlightLangId>('rust');
   const [codeDraft, setCodeDraft] = useState('fn main() {\n    println!("OmniOffice v1.1 — Rust + Tauri v2");\n}');
+  const [wordProModalOpen, setWordProModalOpen] = useState(false);
+  const [pageHeaderText, setPageHeaderText] = useState('OmniOffice · Рабочий документ');
+  const [pageFooterText, setPageFooterText] = useState('Страница {page} · Локальное хранение');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imgInputRef = useRef<HTMLInputElement | null>(null);
@@ -2004,6 +2009,15 @@ export function OmniWordEditor({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setWordProModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded border border-[#185ABD]/40 bg-[#EFF6FF] px-2.5 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE] whitespace-nowrap shrink-0"
+                  title="Контроль правок, сноски, колонтитулы A4 и корректор RU/EN"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>Word Pro (Правки · Сноски)</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     if (isDictating) {
                       speechRecRef.current?.stop();
@@ -3472,6 +3486,30 @@ export function OmniWordEditor({
             .run();
           onNotify('Рукописная подпись вставлена в документ Word.');
         }}
+      />
+
+      <WordProModal
+        open={wordProModalOpen}
+        plainText={editor.getText()}
+        headerText={pageHeaderText}
+        footerText={pageFooterText}
+        onChangeHeaderFooter={(h, f) => {
+          setPageHeaderText(h);
+          setPageFooterText(f);
+        }}
+        onInsertHtml={(html) => {
+          editor.chain().focus().insertContent(html).run();
+        }}
+        onApplyAutoFixText={(raw) => {
+          const fixed = applyTypographyFixes(raw);
+          const paragraphs = fixed
+            .split(/\n{2,}/)
+            .map((p) => `<p>${p.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br/>')}</p>`)
+            .join('');
+          editor.commands.setContent(paragraphs);
+        }}
+        onClose={() => setWordProModalOpen(false)}
+        onNotify={onNotify}
       />
     </div>
   );

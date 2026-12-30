@@ -1,10 +1,13 @@
 import 'dotenv/config';
 import express from 'express';
+import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import JSZip from 'jszip';
 import { GoogleGenAI } from '@google/genai';
+import { WebSocketServer, WebSocket } from 'ws';
+import { z } from 'zod';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -124,7 +127,12 @@ function addDirectoryToZip(zip: JSZip, rootDir: string, relDir: string) {
 }
 
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'omnioffice-architect', version: '1.1.0' });
+  res.json({
+    status: 'ok',
+    service: 'omnioffice-architect',
+    version: '2.0.0',
+    features: ['lan-sync-ws', 'ai-agent-interactions', 'vault-v2'],
+  });
 });
 
 const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._-]{1,64}$/;
@@ -899,6 +907,126 @@ ${instruction.trim()}
   }
 });
 
+const AgentRequestSchema = z.object({
+  goal: z.string().trim().min(3, 'Опишите цель для ИИ-агента.').max(2000),
+  contextWord: z.string().max(6000).optional().default(''),
+  contextExcel: z.string().max(6000).optional().default(''),
+  contextSlides: z.string().max(6000).optional().default(''),
+});
+
+app.post('/api/ai/agent', async (req, res) => {
+  const parsed = AgentRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Некорректные параметры запроса к ИИ-агенту.',
+    });
+    return;
+  }
+
+  try {
+    const ai = getAiClient();
+    const { goal, contextWord, contextExcel, contextSlides } = parsed.data;
+    const inputPrompt = [
+      `Цель пользователя: ${goal}`,
+      contextWord ? `Контекст Word:\n${contextWord}` : '',
+      contextExcel ? `Контекст Excel:\n${contextExcel}` : '',
+      contextSlides ? `Контекст Slides:\n${contextSlides}` : '',
+      'Составь практический пошаговый план из 2–4 действий, охватывающий нужные модули (word, excel, powerpoint).',
+    ]
+      .filter(Boolean)
+      .join('\n\n---\n\n');
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: inputPrompt,
+      system_instruction:
+        'Ты кросс-офисный агент OmniOffice v2.0. Возвращай строго JSON по схеме: summary (краткое резюме плана на русском) и actions (2–4 шага). Для insert_word_html в payload давай чистый HTML (h2/p/ul/table без markdown). Для insert_excel_formula в payload давай одну рабочую формулу Excel начинающуюся с "=". Для append_slide в payload давай 3–5 кратких тезисов по одному на строку.',
+      generation_config: { thinking_level: 'low' },
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string' },
+            actions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  module: { type: 'string', enum: ['word', 'excel', 'powerpoint'] },
+                  label: { type: 'string' },
+                  rationale: { type: 'string' },
+                  actionType: {
+                    type: 'string',
+                    enum: ['insert_word_html', 'insert_excel_formula', 'append_slide'],
+                  },
+                  payload: { type: 'string' },
+                },
+                required: ['id', 'module', 'label', 'rationale', 'actionType', 'payload'],
+              },
+            },
+          },
+          required: ['summary', 'actions'],
+        },
+      },
+    });
+
+    const jsonText = interaction.output_text?.trim();
+    if (!jsonText) {
+      res.status(502).json({ error: 'ИИ-агент вернул пустой план.' });
+      return;
+    }
+
+    const plan = JSON.parse(jsonText) as {
+      summary: string;
+      actions: Array<{
+        id: string;
+        module: 'word' | 'excel' | 'powerpoint';
+        label: string;
+        rationale: string;
+        actionType: 'insert_word_html' | 'insert_excel_formula' | 'append_slide';
+        payload: string;
+      }>;
+    };
+
+    res.json({
+      summary: plan.summary,
+      model: 'gemini-helium',
+      actions: Array.isArray(plan.actions) ? plan.actions.slice(0, 6) : [],
+    });
+  } catch (err) {
+    const formatted = formatGeminiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+const LanWsMessageSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('join'),
+    room: z.string().regex(/^[A-Za-z0-9_-]{1,48}$/),
+    clientId: z.string().min(1).max(64),
+    label: z.string().max(64).optional().default('Устройство'),
+  }),
+  z.object({
+    type: z.literal('yjs-update'),
+    room: z.string().regex(/^[A-Za-z0-9_-]{1,48}$/),
+    clientId: z.string().min(1).max(64),
+    updateB64: z.string().min(1).max(1_500_000),
+  }),
+  z.object({
+    type: z.literal('ping'),
+  }),
+]);
+
+interface LanSocketEntry {
+  ws: WebSocket;
+  clientId: string;
+  label: string;
+}
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -917,8 +1045,96 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`OmniOffice Architect server running on http://localhost:${PORT}`);
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({
+    server,
+    path: '/lan-sync',
+    maxPayload: 2 * 1024 * 1024,
+  });
+
+  const rooms = new Map<string, Map<WebSocket, LanSocketEntry>>();
+
+  const broadcastPresence = (room: string) => {
+    const members = rooms.get(room);
+    if (!members) return;
+    const peers = Array.from(members.values()).map((m) => ({
+      clientId: m.clientId,
+      label: m.label,
+    }));
+    const payload = JSON.stringify({ type: 'presence', room, peers });
+    for (const entry of members.values()) {
+      if (entry.ws.readyState === WebSocket.OPEN) {
+        entry.ws.send(payload);
+      }
+    }
+  };
+
+  wss.on('connection', (ws) => {
+    let activeRoom: string | null = null;
+
+    ws.on('message', (raw) => {
+      let json: unknown;
+      try {
+        json = JSON.parse(raw.toString('utf8'));
+      } catch {
+        return;
+      }
+      const parsed = LanWsMessageSchema.safeParse(json);
+      if (!parsed.success) return;
+
+      const msg = parsed.data;
+      if (msg.type === 'ping') {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'pong' }));
+        }
+        return;
+      }
+
+      if (msg.type === 'join') {
+        if (activeRoom && activeRoom !== msg.room) {
+          const prevMembers = rooms.get(activeRoom);
+          prevMembers?.delete(ws);
+          if (prevMembers && prevMembers.size === 0) rooms.delete(activeRoom);
+          else broadcastPresence(activeRoom);
+        }
+        activeRoom = msg.room;
+        if (!rooms.has(activeRoom)) rooms.set(activeRoom, new Map());
+        rooms.get(activeRoom)!.set(ws, {
+          ws,
+          clientId: msg.clientId,
+          label: msg.label || 'Устройство',
+        });
+        broadcastPresence(activeRoom);
+        return;
+      }
+
+      if (msg.type === 'yjs-update') {
+        const members = rooms.get(msg.room);
+        if (!members) return;
+        const relay = JSON.stringify(msg);
+        for (const entry of members.values()) {
+          if (entry.ws !== ws && entry.ws.readyState === WebSocket.OPEN) {
+            entry.ws.send(relay);
+          }
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      if (!activeRoom) return;
+      const members = rooms.get(activeRoom);
+      if (!members) return;
+      members.delete(ws);
+      if (members.size === 0) {
+        rooms.delete(activeRoom);
+      } else {
+        broadcastPresence(activeRoom);
+      }
+    });
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`OmniOffice Architect v2.0 server running on http://localhost:${PORT} (WS /lan-sync)`);
   });
 }
 

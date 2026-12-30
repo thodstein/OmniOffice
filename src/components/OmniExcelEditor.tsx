@@ -52,6 +52,7 @@ import {
   Upload,
   WrapText,
   X,
+  Zap,
 } from 'lucide-react';
 import { ExcelLiveChartCard, type ExcelChartType } from './ExcelLiveChartCard';
 import {
@@ -100,6 +101,8 @@ import {
   parseStructuredDataToGrid,
 } from '../utils/structuredDataDonor';
 import { ExcelSqlQueryModal } from './ExcelSqlQueryModal';
+import { ExcelPivotModal } from './ExcelPivotModal';
+import { ExcelVirtual100kModal } from './ExcelVirtual100kModal';
 
 export interface CellStyle {
   bold?: boolean;
@@ -397,6 +400,8 @@ export function OmniExcelEditor({
   const [casMode, setCasMode] = useState<MathCasMode>('evaluate');
   const [casVar, setCasVar] = useState('x');
   const [showSqlModal, setShowSqlModal] = useState(false);
+  const [showPivotBuilderModal, setShowPivotBuilderModal] = useState(false);
+  const [showVirtual100kModal, setShowVirtual100kModal] = useState(false);
   const [cellNotes, setCellNotes] = useState<Record<string, string>>({});
   const [showNoteEditor, setShowNoteEditor] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
@@ -2189,6 +2194,24 @@ export function OmniExcelEditor({
             </button>
             <button
               type="button"
+              onClick={() => setShowPivotBuilderModal(true)}
+              className="inline-flex items-center gap-1 rounded border border-[#107C41]/40 bg-[#F0FDF4] px-2.5 py-1.5 font-semibold text-[#107C41] hover:bg-[#DCFCE7]"
+              title="Интерактивная сводная таблица (Pivot) со срезами"
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>Pivot + Срезы</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowVirtual100kModal(true)}
+              className="inline-flex items-center gap-1 rounded border border-[#464775]/40 bg-[#F5F3FF] px-2.5 py-1.5 font-semibold text-[#464775] hover:bg-[#EDE9FE]"
+              title="Виртуальная таблица на 100 000 строк (60 fps)"
+            >
+              <Zap className="h-3.5 w-3.5" />
+              <span>Excel 100K</span>
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setNoteDraft(cellNotes[`${activeSheet.id}:${selectedCell}`] || '');
                 setShowNoteEditor((v) => !v);
@@ -3904,6 +3927,37 @@ export function OmniExcelEditor({
           />
         );
       })()}
+
+      {showPivotBuilderModal && (() => {
+        const headers: string[] = [];
+        for (let c = 0; c < cols; c += 1) {
+          headers.push(
+            evaluateCellValue(`${colIndexToLetter(c)}1`, grid, new Set(), namedRanges) ||
+              colIndexToLetter(c)
+          );
+        }
+        return (
+          <ExcelPivotModal
+            open={showPivotBuilderModal}
+            sheetName={activeSheet.name}
+            headers={headers}
+            records={collectActiveSheetRecords()}
+            onClose={() => setShowPivotBuilderModal(false)}
+            onCreateSheetFromPivot={(newName, newGrid) => {
+              const newId = `piv-${Date.now()}`;
+              setSheets((prev) => [...prev, { id: newId, name: newName, grid: newGrid }]);
+              setActiveSheetId(newId);
+            }}
+            onNotify={onNotify}
+          />
+        );
+      })()}
+
+      <ExcelVirtual100kModal
+        open={showVirtual100kModal}
+        onClose={() => setShowVirtual100kModal(false)}
+        onNotify={onNotify}
+      />
 
       {/* Math.js Scientific CAS & Matrix Solver Modal */}
       {showCasModal && (() => {

@@ -3,6 +3,7 @@ mod openxml;
 mod pptx_native;
 mod storage;
 mod updater;
+mod vault;
 mod workspace_bundle;
 mod xlsx_native;
 
@@ -152,9 +153,16 @@ fn get_system_hardware_info_native() -> ai_local::SystemHardwareInfo {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_fs::init());
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+
+    builder
         .invoke_handler(tauri::generate_handler![
             get_native_runtime_info,
             list_workspace_documents,
@@ -176,6 +184,9 @@ pub fn run() {
             launch_windows_copilot_native,
             get_system_hardware_info_native,
             updater::get_app_update_meta_native,
+            updater::verify_sha256_native,
+            vault::encrypt_vault_blob_native,
+            vault::decrypt_vault_blob_native,
         ])
         .run(tauri::generate_context!())
         .expect("Ошибка запуска нативного ядра OmniOffice");

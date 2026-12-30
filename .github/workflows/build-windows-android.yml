@@ -127,14 +127,19 @@ jobs:
           npm run build
 
       - name: Build Windows NSIS & MSI via Tauri v2 (Rust)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx --yes @tauri-apps/cli@2 build
 
-      - name: Collect Windows Installers
+      - name: Collect Windows Installers & Signatures
         shell: bash
         run: |
           mkdir -p dist-release/windows
           cp src-tauri/target/release/bundle/nsis/*.exe dist-release/windows/ || true
+          cp src-tauri/target/release/bundle/nsis/*.sig dist-release/windows/ || true
           cp src-tauri/target/release/bundle/msi/*.msi dist-release/windows/ || true
+          cp src-tauri/target/release/bundle/msi/*.sig dist-release/windows/ || true
           ls -lh dist-release/windows
 
       - name: Upload Windows Artifact
@@ -240,6 +245,10 @@ jobs:
             const winExe = files.find(f => f.toLowerCase().endsWith(".exe"));
             const winMsi = files.find(f => f.toLowerCase().endsWith(".msi"));
             const apk = files.find(f => f.toLowerCase().endsWith(".apk"));
+            const readSig = (target) => {
+              const sigFile = `${target}.sig`;
+              return fs.existsSync(sigFile) ? fs.readFileSync(sigFile, "utf8").trim() : "";
+            };
             const manifest = {
               version: process.env.REL_VER,
               notes: process.env.REL_NOTES,
@@ -250,13 +259,13 @@ jobs:
               const target = winExe || winMsi;
               manifest.platforms["windows-x86_64"] = {
                 url: `${base}/${encodeURIComponent(target)}`,
-                signature: ""
+                signature: readSig(target)
               };
             }
             if (apk) {
               manifest.platforms["android-aarch64"] = {
                 url: `${base}/${encodeURIComponent(apk)}`,
-                signature: ""
+                signature: readSig(apk)
               };
             }
             fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2) + "\n");
