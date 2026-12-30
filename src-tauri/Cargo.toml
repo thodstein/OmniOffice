@@ -1,7 +1,7 @@
 [package]
 name = "omnioffice"
-version = "2.0.0"
-description = "OmniOffice v2.0 — Autonomous MS Office suite (Word, Excel 100K, PowerPoint, PDF Studio, Encrypted Vault, CRDT/LAN Sync) powered by Rust"
+version = "2.1.0"
+description = "OmniOffice v2.1 — Autonomous MS Office suite (Word, Excel 100K, PowerPoint, Visio Diagrams, Offline Whisper & Spellcheck, Encrypted Vault, CRDT/WebDAV Sync) powered by Rust"
 authors = ["OmniOffice"]
 edition = "2021"
 
@@ -20,6 +20,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 quick-xml = "0.36"
+calamine = "0.26"
+rust_xlsxwriter = "0.84"
 aes-gcm = "0.10"
 argon2 = "0.5"
 sha2 = "0.10"
@@ -29,6 +31,8 @@ rand = "0.8"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-global-shortcut = "2"
 
 [profile.release]
 # Aggressive binary size and RAM optimization for Windows (.exe) and Android (.apk)

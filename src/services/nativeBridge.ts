@@ -318,3 +318,28 @@ export async function getNativeHardwareInfo(): Promise<NativeHardwareInfo> {
   };
 }
 
+export async function getNativeLaunchFilePath(): Promise<string | null> {
+  if (!isNativeTauriRuntime()) return null;
+  try {
+    return await tauriInvoke<string | null>('get_launch_file_path_native');
+  } catch {
+    return null;
+  }
+}
+
+export async function readDocumentFromPathNative(fullPath: string): Promise<Uint8Array> {
+  const arr = await tauriInvoke<number[]>('read_document_from_path_native', { fullPath });
+  return new Uint8Array(arr);
+}
+
+export async function saveDocumentToPathNative(
+  fullPath: string,
+  bytes: Uint8Array
+): Promise<string> {
+  return tauriInvoke<string>('save_document_to_path_native', {
+    fullPath,
+    bytes: Array.from(bytes),
+  });
+}
+
+

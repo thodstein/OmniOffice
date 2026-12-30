@@ -107,6 +107,8 @@ const SAFE_ROOT_FILES = [
   '.env.example',
   '.gitignore',
   'metadata.json',
+  'README.md',
+  'LICENSE',
 ];
 
 function addDirectoryToZip(zip: JSZip, rootDir: string, relDir: string) {
@@ -162,8 +164,9 @@ app.get('/api/releases/latest', async (req, res) => {
     });
 
     if (ghRes.status === 404) {
-      res.status(404).json({
-        error: `В репозитории ${cleanedRepo} пока нет опубликованных релизов. Запустите workflow во вкладке Actions.`,
+      res.status(200).json({
+        found: false,
+        message: `В репозитории ${cleanedRepo} пока нет опубликованных релизов. Запустите workflow во вкладке Actions.`,
         repo: cleanedRepo,
       });
       return;
@@ -1293,6 +1296,88 @@ app.post('/api/ai/semantic-search', async (req, res) => {
   }
 });
 
+const WebDavProxySchema = z.object({
+  url: z.string().url().max(2048),
+  method: z.enum(['PROPFIND', 'PUT', 'GET', 'MKCOL']),
+  username: z.string().max(256).optional().default(''),
+  password: z.string().max(512).optional().default(''),
+  bodyBase64: z.string().max(10_000_000).optional(),
+  contentType: z.string().max(128).optional(),
+});
+
+app.post('/api/webdav-proxy', async (req, res) => {
+  const parsed = WebDavProxySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Некорректные параметры запроса WebDAV.' });
+    return;
+  }
+  const { url, method, username, password, bodyBase64, contentType } = parsed.data;
+  try {
+    const target = new URL(url);
+    if (target.protocol !== 'https:' && target.protocol !== 'http:') {
+      res.status(400).json({ error: 'Разрешены только протоколы http:// и https://.' });
+      return;
+    }
+    const host = target.hostname.toLowerCase();
+    if (
+      host === '169.254.169.254' ||
+      host.startsWith('169.254.') ||
+      host === 'metadata.google.internal' ||
+      host === 'metadata.goog' ||
+      host === '0.0.0.0' ||
+      host === '127.0.0.1' ||
+      host === 'localhost'
+    ) {
+      res.status(403).json({ error: 'Доступ к системным/локальным метаданным заблокирован политикой безопасности.' });
+      return;
+    }
+
+    const headers: Record<string, string> = {};
+    if (username || password) {
+      headers['Authorization'] = `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`;
+    }
+    if (method === 'PROPFIND') {
+      headers['Depth'] = '1';
+      headers['Content-Type'] = 'application/xml; charset=utf-8';
+    } else if (contentType) {
+      headers['Content-Type'] = contentType;
+    }
+
+    const fetchBody =
+      method === 'PROPFIND'
+        ? '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>'
+        : method === 'PUT' && bodyBase64
+          ? Buffer.from(bodyBase64, 'base64')
+          : undefined;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    const upstream = await fetch(target.toString(), {
+      method,
+      headers,
+      body: fetchBody,
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    const arrBuf = await upstream.arrayBuffer();
+    const buf = Buffer.from(arrBuf);
+    res.status(200).json({
+      ok: upstream.ok,
+      status: upstream.status,
+      statusText: upstream.statusText,
+      text: method === 'PROPFIND' ? buf.toString('utf8') : undefined,
+      bodyBase64: method === 'GET' ? buf.toString('base64') : undefined,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error:
+        err instanceof Error
+          ? `Ошибка соединения с WebDAV: ${err.message}`
+          : 'Не удалось связаться с сервером WebDAV.',
+    });
+  }
+});
+
 const LanWsMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('join'),
@@ -1305,6 +1390,13 @@ const LanWsMessageSchema = z.discriminatedUnion('type', [
     room: z.string().regex(/^[A-Za-z0-9_-]{1,48}$/),
     clientId: z.string().min(1).max(64),
     updateB64: z.string().min(1).max(1_500_000),
+  }),
+  z.object({
+    type: z.literal('workspace-sync'),
+    room: z.string().regex(/^[A-Za-z0-9_-]{1,48}$/),
+    clientId: z.string().min(1).max(64),
+    senderLabel: z.string().max(64).optional().default('Устройство'),
+    payloadJson: z.string().min(2).max(1_800_000),
   }),
   z.object({
     type: z.literal('ping'),
@@ -1398,7 +1490,7 @@ async function startServer() {
         return;
       }
 
-      if (msg.type === 'yjs-update') {
+      if (msg.type === 'yjs-update' || msg.type === 'workspace-sync') {
         const members = rooms.get(msg.room);
         if (!members) return;
         const relay = JSON.stringify(msg);

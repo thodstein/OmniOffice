@@ -1,6 +1,7 @@
 import type { ExcelSheetData, SlideDocumentItem } from './openXmlCodecs';
 import { evaluateCellValue } from './formulaEngine';
 import { extractTemplateVariables, lintSlideDeck } from './proOfficeFeatures';
+import { auditTextSpelling } from './spellcheckEngine';
 
 export type AuditSeverity = 'error' | 'warning' | 'info';
 export type AuditModule = 'word' | 'excel' | 'powerpoint';
@@ -125,6 +126,25 @@ export function runUnifiedSuiteAudit(input: {
       autoFixId: 'fix-word-typography',
       autoFixLabel: 'Исправить типографику',
     });
+  }
+
+  if (plainWord.length >= 8) {
+    const spelling = auditTextSpelling(plainWord);
+    if (spelling.issues.length > 0) {
+      const sampleWords = spelling.issues
+        .slice(0, 4)
+        .map((i) => `«${i.word}»`)
+        .join(', ');
+      issues.push({
+        id: 'word-spelling',
+        module: 'word',
+        severity: spelling.issues.length >= 3 ? 'warning' : 'info',
+        title: `Орфография Word: найдены возможные опечатки (${spelling.issues.length})`,
+        detail: `Проверьте слова: ${sampleWords}${spelling.issues.length > 4 ? '…' : ''}. Откройте «Орфография» для исправления в 1 клик.`,
+        locationLabel: input.word.title,
+        jumpTarget: { module: 'word' },
+      });
+    }
   }
 
   // --- 2. EXCEL AUDIT ---

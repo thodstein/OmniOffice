@@ -6,11 +6,13 @@ import {
   CheckCircle2,
   CloudUpload,
   Download,
+  Eye,
   FileArchive,
   FileSpreadsheet,
   FileText,
   FolderKanban,
   FolderOpen,
+  GitBranch,
   HardDriveDownload,
   HardDriveUpload,
   Keyboard,
@@ -20,9 +22,11 @@ import {
   Minimize2,
   Moon,
   Presentation,
+  QrCode,
   Search,
   ShieldCheck,
   Sparkles,
+  SpellCheck2,
   Sun,
   X,
 } from 'lucide-react';
@@ -55,6 +59,10 @@ import { TemplateGalleryModal } from './components/TemplateGalleryModal';
 import { ProToolkitModal } from './components/ProToolkitModal';
 import { VoiceFloatingHud } from './components/VoiceFloatingHud';
 import { VoiceControlModal, type VoiceHistoryEntry } from './components/VoiceControlModal';
+import { DocxPreviewModal } from './components/DocxPreviewModal';
+import { DiagramStudioModal } from './components/DiagramStudioModal';
+import { SyncHubModal, type WorkspaceSyncPayload } from './components/SyncHubModal';
+import { SpellcheckModal } from './components/SpellcheckModal';
 import {
   createSpeechRecognitionSession,
   parseVoiceCommand,
@@ -64,6 +72,17 @@ import {
   type VoiceAppContext,
   type VoiceParseResult,
 } from './utils/voiceEngine';
+import {
+  createOfflineWhisperSession,
+  ensureWhisperPipeline,
+  loadVoiceEngineMode,
+  saveVoiceEngineMode,
+  type OfflineWhisperSession,
+  type VoiceEngineMode,
+  type WhisperLoadProgress,
+  type WhisperModelId,
+} from './utils/offlineWhisperStt';
+import { extractSyncRoomFromSearch } from './utils/syncProtocols';
 import {
   applySmartRussianTypography,
   buildRussianInvoiceHtml,
@@ -97,7 +116,13 @@ import {
   readDriveFileContent,
   saveBundleToOmniOfficeFolder,
 } from './services/googleDrive';
-import { parseDocxViaRust, parsePptxViaRust, parseXlsxViaRust } from './services/nativeBridge';
+import {
+  getNativeLaunchFilePath,
+  parseDocxViaRust,
+  parsePptxViaRust,
+  parseXlsxViaRust,
+  readDocumentFromPathNative,
+} from './services/nativeBridge';
 import {
   checkForGitHubUpdate,
   loadAutoUpdateSettings,
@@ -187,12 +212,23 @@ export default function App() {
   const [auditReport, setAuditReport] = useState<SuiteAuditReport | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [docxPreviewOpen, setDocxPreviewOpen] = useState(false);
+  const [diagramStudioOpen, setDiagramStudioOpen] = useState(false);
+  const [spellcheckOpen, setSpellcheckOpen] = useState(false);
+  const [initialSyncRoom] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? extractSyncRoomFromSearch(window.location.search) : null
+  );
+  const [syncHubOpen, setSyncHubOpen] = useState<boolean>(() => Boolean(initialSyncRoom));
+  const [voiceEngineMode, setVoiceEngineMode] = useState<VoiceEngineMode>(() => loadVoiceEngineMode());
+  const [whisperModelId, setWhisperModelId] = useState<WhisperModelId>('Xenova/whisper-tiny');
+  const [whisperProgress, setWhisperProgress] = useState<WhisperLoadProgress | null>(null);
   const [isVoiceListening, setIsVoiceListening] = useState(false);
   const [lastVoiceTranscript, setLastVoiceTranscript] = useState<string>('');
   const [lastVoiceResult, setLastVoiceResult] = useState<VoiceParseResult | null>(null);
   const [voiceHistory, setVoiceHistory] = useState<VoiceHistoryEntry[]>([]);
   const [isSpeakingTts, setIsSpeakingTts] = useState(false);
   const voiceSessionRef = useRef<ReturnType<typeof createSpeechRecognitionSession> | null>(null);
+  const whisperSessionRef = useRef<OfflineWhisperSession | null>(null);
   const voiceContextRef = useRef<VoiceAppContext>({
     activeModule: 'word',
     isDarkMode: false,
@@ -520,7 +556,11 @@ export default function App() {
         !voiceModalOpen &&
         !proToolkitOpen &&
         !templateGalleryOpen &&
-        !shortcutsOpen
+        !shortcutsOpen &&
+        !docxPreviewOpen &&
+        !diagramStudioOpen &&
+        !syncHubOpen &&
+        !spellcheckOpen
       ) {
         setFocusMode(false);
       }
@@ -536,6 +576,10 @@ export default function App() {
     proToolkitOpen,
     templateGalleryOpen,
     shortcutsOpen,
+    docxPreviewOpen,
+    diagramStudioOpen,
+    syncHubOpen,
+    spellcheckOpen,
   ]);
 
   const getActiveDocumentContext = useCallback((): string => {
@@ -915,6 +959,10 @@ export default function App() {
           setVoiceModalOpen(false);
           setLibraryOpen(false);
           setAuditOpen(false);
+          setDocxPreviewOpen(false);
+          setDiagramStudioOpen(false);
+          setSyncHubOpen(false);
+          setSpellcheckOpen(false);
           setFocusMode(false);
           showToast('Все открытые окна закрыты.');
           break;
@@ -1175,7 +1223,83 @@ export default function App() {
     executeVoiceActionRef.current = handleExecuteVoiceAction;
   }, [getLiveVoiceContext, handleExecuteVoiceAction]);
 
+  const handleChangeVoiceEngineMode = useCallback(
+    (mode: VoiceEngineMode) => {
+      if (isVoiceListening) {
+        voiceSessionRef.current?.stop();
+        whisperSessionRef.current?.cancel();
+        setIsVoiceListening(false);
+      }
+      setVoiceEngineMode(mode);
+      saveVoiceEngineMode(mode);
+      showToast(
+        mode === 'whisper'
+          ? 'Включён локальный оффлайн-движок Whisper (WASM/ONNX).'
+          : 'Включён браузерный голосовой движок Web Speech API.'
+      );
+    },
+    [isVoiceListening, showToast]
+  );
+
+  const handleWarmupWhisper = useCallback(() => {
+    void ensureWhisperPipeline(whisperModelId, (p) => setWhisperProgress(p))
+      .then(() => {
+        showToast(`Оффлайн-модель ${whisperModelId.replace('Xenova/', '')} готова в локальном кэше.`);
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : 'Не удалось загрузить модель Whisper.';
+        setWhisperProgress({ status: 'error', progress: 0, message: msg });
+        showToast(msg);
+      });
+  }, [whisperModelId, showToast]);
+
   const handleToggleVoiceListening = useCallback(() => {
+    if (voiceEngineMode === 'whisper') {
+      if (isVoiceListening) {
+        setIsVoiceListening(false);
+        const session = whisperSessionRef.current;
+        if (!session) return;
+        showToast('Оффлайн Whisper расшифровывает запись...');
+        void session
+          .stopAndTranscribe()
+          .then((text) => {
+            if (text) {
+              setLastVoiceTranscript(text);
+              const res = parseVoiceCommand(text, voiceContextRef.current);
+              executeVoiceActionRef.current(res);
+            } else {
+              showToast('Речь не распознана — попробуйте говорить чуть ближе к микрофону.');
+            }
+          })
+          .catch((err) => {
+            const msg = err instanceof Error ? err.message : 'Ошибка оффлайн-распознавания Whisper.';
+            setWhisperProgress({ status: 'error', progress: 0, message: msg });
+            showToast(msg);
+          });
+        return;
+      }
+
+      const session = createOfflineWhisperSession({
+        modelId: whisperModelId,
+        language: 'russian',
+        onProgress: (p) => setWhisperProgress(p),
+      });
+      whisperSessionRef.current = session;
+      void session
+        .start()
+        .then(() => {
+          setIsVoiceListening(true);
+          showToast('Запись для оффлайн Whisper началась. Нажмите микрофон ещё раз для распознавания.');
+        })
+        .catch((err) => {
+          setIsVoiceListening(false);
+          const msg = err instanceof Error ? err.message : 'Не удалось запустить микрофон для Whisper.';
+          setWhisperProgress({ status: 'error', progress: 0, message: msg });
+          showToast(msg);
+        });
+      return;
+    }
+
     if (isVoiceListening) {
       voiceSessionRef.current?.stop();
       setIsVoiceListening(false);
@@ -1185,7 +1309,7 @@ export default function App() {
 
     if (!isSpeechRecognitionSupported()) {
       setVoiceModalOpen(true);
-      showToast('Открыт центр голосовых команд (ручной режим).');
+      showToast('Открыт центр голосовых команд (ручной режим или выберите Оффлайн Whisper).');
       return;
     }
 
@@ -1209,7 +1333,7 @@ export default function App() {
     voiceSessionRef.current?.start();
     setIsVoiceListening(true);
     showToast('Голосовое управление включено. Слушаю команду (Alt+V)...');
-  }, [isVoiceListening, showToast]);
+  }, [isVoiceListening, showToast, voiceEngineMode, whisperModelId]);
 
   // Silent optional Google auth restoration in background (never blocks UI)
   useEffect(() => {
@@ -1392,6 +1516,31 @@ export default function App() {
     },
     [showToast]
   );
+
+  // Desktop Tauri v2 OS File Association launch (double-click .docx/.xlsx/.pptx/.omnioffice)
+  useEffect(() => {
+    let cancelled = false;
+    void getNativeLaunchFilePath().then(async (launchPath) => {
+      if (cancelled || !launchPath) return;
+      try {
+        const bytes = await readDocumentFromPathNative(launchPath);
+        const fileName = launchPath.split(/[\\/]/).pop() || 'document';
+        if (fileName.toLowerCase().endsWith('.omnioffice') || fileName.toLowerCase().endsWith('.json')) {
+          const file = new File([bytes.slice()], fileName, { type: 'application/json' });
+          await handleRestoreWorkspaceBackup(file);
+        } else {
+          await handleOpenRawBytesInOffice(fileName, bytes);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          showToast(err instanceof Error ? `Не удалось открыть файл ОС: ${err.message}` : 'Ошибка открытия файла.');
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [handleOpenRawBytesInOffice, handleRestoreWorkspaceBackup, showToast]);
 
   const handleOpenDriveFileInOffice = async (file: DriveFileItem) => {
     if (!accessToken) {
@@ -1606,6 +1755,30 @@ export default function App() {
         label: 'Проверка пакета: аудит Word, формул Excel и слайдов PowerPoint',
         category: 'Качество',
         onExecute: handleOpenSuiteAudit,
+      },
+      {
+        id: 'open-diagram-studio',
+        label: 'Студия векторных схем и блок-схем BPMN (Visio / SVG)',
+        category: 'Инструменты',
+        onExecute: () => setDiagramStudioOpen(true),
+      },
+      {
+        id: 'open-spellcheck',
+        label: 'Оффлайн-орфография RU + EN (Hunspell / nspell)',
+        category: 'Качество',
+        onExecute: () => setSpellcheckOpen(true),
+      },
+      {
+        id: 'open-docx-preview',
+        label: 'Точный постраничный предпросмотр .docx (docx-preview)',
+        category: 'Документы',
+        onExecute: () => setDocxPreviewOpen(true),
+      },
+      {
+        id: 'open-sync-hub',
+        label: 'Синхронизация без Google: QR Wi-Fi (телефон ↔ ПК) и WebDAV',
+        category: 'Облако',
+        onExecute: () => setSyncHubOpen(true),
       },
       {
         id: 'toggle-focus-mode',
@@ -2063,10 +2236,46 @@ export default function App() {
                         ? 'bg-[#DC2626] text-white shadow-xs ring-2 ring-white/60'
                         : 'bg-white/15 hover:bg-white/25'
                     }`}
-                    title="Голосовое управление (20 команд): навигация, диктовка, чтение вслух, формулы, слайды (Alt+V)"
+                    title="Голосовое управление (20 команд + Оффлайн Whisper WASM/ONNX) [Alt+V]"
                   >
                     <Mic className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Голос (20)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDiagramStudioOpen(true)}
+                    className="inline-flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 font-semibold text-white hover:bg-white/25 whitespace-nowrap shrink-0"
+                    title="Студия векторных схем и блок-схем BPMN (вставка SVG в Word и PowerPoint)"
+                  >
+                    <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Схемы</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSpellcheckOpen(true)}
+                    className="inline-flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 font-semibold text-white hover:bg-white/25 whitespace-nowrap shrink-0"
+                    title="Оффлайн-проверка орфографии RU + EN (Hunspell / nspell)"
+                  >
+                    <SpellCheck2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden lg:inline">Орфография</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDocxPreviewOpen(true)}
+                    className="inline-flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 font-semibold text-white hover:bg-white/25 whitespace-nowrap shrink-0"
+                    title="Точный постраничный предпросмотр .docx (docx-preview)"
+                  >
+                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden lg:inline">.docx Вид</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSyncHubOpen(true)}
+                    className="inline-flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 font-semibold text-white hover:bg-white/25 whitespace-nowrap shrink-0"
+                    title="Синхронизация без Google: QR Wi-Fi (телефон ↔ ПК) и WebDAV (Nextcloud / Яндекс.Диск)"
+                  >
+                    <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>QR / DAV</span>
                   </button>
                   <button
                     type="button"
@@ -2514,12 +2723,12 @@ export default function App() {
           stopSpeaking();
           setIsSpeakingTts(false);
         }}
-        isSupported={isSpeechRecognitionSupported()}
+        isSupported={voiceEngineMode === 'whisper' || isSpeechRecognitionSupported()}
         activeModule={section === 'files' ? 'files' : officeMode}
         aiPanelOpen={aiPanelOpen}
       />
 
-      {/* Voice Control Center Modal (20 Voice Features) */}
+      {/* Voice Control Center Modal (20 Voice Features + Offline Whisper WASM/ONNX) */}
       <VoiceControlModal
         isOpen={voiceModalOpen}
         onClose={() => setVoiceModalOpen(false)}
@@ -2532,6 +2741,125 @@ export default function App() {
         isDarkMode={darkChrome}
         voiceContext={getLiveVoiceContext()}
         commandHistory={voiceHistory}
+        voiceEngineMode={voiceEngineMode}
+        onChangeVoiceEngineMode={handleChangeVoiceEngineMode}
+        whisperModelId={whisperModelId}
+        onChangeWhisperModelId={setWhisperModelId}
+        whisperProgress={whisperProgress}
+        onWarmupWhisper={handleWarmupWhisper}
+      />
+
+      {/* Pixel-Accurate DOCX Page Preview (docx-preview) */}
+      <DocxPreviewModal
+        isOpen={docxPreviewOpen}
+        onClose={() => setDocxPreviewOpen(false)}
+        currentWordTitle={wordRef.current.title}
+        currentWordHtml={wordRef.current.html}
+        onImportDocxFile={(file) => {
+          void file.arrayBuffer().then(async (buf) => {
+            await handleOpenRawBytesInOffice(file.name, new Uint8Array(buf));
+            setDocxPreviewOpen(false);
+          });
+        }}
+      />
+
+      {/* Vector Diagram & BPMN Flowchart Studio (Visio / Draw.io class) */}
+      <DiagramStudioModal
+        isOpen={diagramStudioOpen}
+        onClose={() => setDiagramStudioOpen(false)}
+        onInsertIntoWord={(title, svgDataUrl) => {
+          const safeTitle = title.replace(/[<>&"]/g, '');
+          const html = `<figure class="my-4"><img src="${svgDataUrl}" alt="${safeTitle}" style="max-width:100%;height:auto;border:1px solid #E2E8F0;border-radius:8px;" /><figcaption style="font-size:12px;color:#64748B;margin-top:4px;">Схема: ${safeTitle}</figcaption></figure>`;
+          setIncomingWordAppend({ id: `diag-w-${Date.now()}`, html });
+          setOfficeMode('word');
+          setSection('office');
+          setDiagramStudioOpen(false);
+          showToast(`Векторная схема «${title}» вставлена в OmniWord.`);
+        }}
+        onInsertIntoSlides={(title, svgDataUrl, summaryBullets) => {
+          setIncomingSlideAppend({
+            id: `diag-s-${Date.now()}`,
+            slide: {
+              id: `sl-diag-${Date.now()}`,
+              title,
+              subtitle: 'Векторная схема из OmniOffice Diagram Studio',
+              body: summaryBullets || '• Создано в встроенном редакторе схем BPMN/SVG',
+              notes: `Векторная схема «${title}».`,
+              layout: 'bullets',
+              transition: 'fade',
+              imageDataUrl: svgDataUrl,
+            },
+          });
+          setOfficeMode('powerpoint');
+          setSection('office');
+          setDiagramStudioOpen(false);
+          showToast(`Векторная схема «${title}» добавлена на новый слайд PowerPoint.`);
+        }}
+      />
+
+      {/* Offline Hunspell RU + EN Spellcheck Modal (nspell) */}
+      <SpellcheckModal
+        isOpen={spellcheckOpen}
+        onClose={() => setSpellcheckOpen(false)}
+        wordHtml={wordRef.current.html}
+        wordPlainText={wordRef.current.plainText}
+        slidesPlainText={slidesRef.current.slides
+          .map((s) => `${s.title} ${s.subtitle} ${s.body} ${s.notes || ''}`)
+          .join('\n')}
+        onApplyWordHtml={(nextHtml, summary) => {
+          executeAiCommandBatch([{ type: 'word_replace_html', html: nextHtml }]);
+          showToast(summary);
+        }}
+      />
+
+      {/* Autonomous Sync Hub without Google (QR Wi-Fi P2P + WebDAV) */}
+      <SyncHubModal
+        isOpen={syncHubOpen}
+        initialRoomCode={initialSyncRoom}
+        onClose={() => setSyncHubOpen(false)}
+        getWorkspaceSnapshot={(): WorkspaceSyncPayload => ({
+          version: '2.1.0',
+          exportedAt: new Date().toISOString(),
+          word: {
+            title: wordRef.current.title,
+            html: wordRef.current.html,
+          },
+          excel: {
+            title: excelRef.current.title,
+            sheets: excelRef.current.sheets,
+          },
+          slides: {
+            title: slidesRef.current.title,
+            slides: slidesRef.current.slides,
+          },
+        })}
+        onApplyWorkspaceSnapshot={(payload, sourceLabel) => {
+          const stamp = `sync-${Date.now()}`;
+          if (payload.word && typeof payload.word.html === 'string') {
+            setIncomingWord({
+              id: `${stamp}-w`,
+              title: payload.word.title || 'Синхронизированный_Документ',
+              content: payload.word.html,
+            });
+          }
+          if (payload.excel && Array.isArray(payload.excel.sheets) && payload.excel.sheets.length > 0) {
+            setIncomingExcel({
+              id: `${stamp}-e`,
+              title: payload.excel.title || 'Синхронизированная_Книга',
+              sheets: payload.excel.sheets as ExcelSheetData[],
+            });
+          }
+          if (payload.slides && Array.isArray(payload.slides.slides) && payload.slides.slides.length > 0) {
+            setIncomingSlides({
+              id: `${stamp}-s`,
+              title: payload.slides.title || 'Синхронизированная_Презентация',
+              slides: payload.slides.slides as SlideDocumentItem[],
+            });
+          }
+          setSection('office');
+          showToast(`Рабочее пространство обновлено из ${sourceLabel}.`);
+        }}
+        onToast={showToast}
       />
     </div>
   );

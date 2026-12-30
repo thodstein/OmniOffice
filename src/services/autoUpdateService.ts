@@ -1,6 +1,6 @@
 import { isNativeTauriRuntime } from './nativeBridge';
 
-export const APP_VERSION = '2.0.0';
+export const APP_VERSION = '2.1.0';
 const AUTO_UPDATE_STORAGE_KEY = 'omnioffice_autoupdate_v1';
 const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._-]{1,64}$/;
 
@@ -149,7 +149,7 @@ export function detectClientOs(): 'windows' | 'android' | 'other' {
 
 export function loadAutoUpdateSettings(): AutoUpdateSettings {
   const defaults: AutoUpdateSettings = {
-    githubRepo: '',
+    githubRepo: 'thodstein/OmniOffice',
     autoCheckOnLaunch: true,
     lastCheckedAt: null,
     skippedVersion: null,
@@ -159,7 +159,10 @@ export function loadAutoUpdateSettings(): AutoUpdateSettings {
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<AutoUpdateSettings>;
     return {
-      githubRepo: typeof parsed.githubRepo === 'string' ? parsed.githubRepo : '',
+      githubRepo:
+        typeof parsed.githubRepo === 'string' && parsed.githubRepo.trim()
+          ? parsed.githubRepo
+          : 'thodstein/OmniOffice',
       autoCheckOnLaunch:
         typeof parsed.autoCheckOnLaunch === 'boolean' ? parsed.autoCheckOnLaunch : true,
       lastCheckedAt: typeof parsed.lastCheckedAt === 'string' ? parsed.lastCheckedAt : null,
@@ -210,6 +213,8 @@ export async function checkForGitHubUpdate(rawRepo: string): Promise<UpdateCheck
     if (!isNativeTauriRuntime()) {
       const resp = await fetch(`/api/releases/latest?repo=${encodeURIComponent(repo)}`);
       const payload = (await resp.json().catch(() => ({}))) as Partial<GitHubReleaseInfo> & {
+        found?: boolean;
+        message?: string;
         error?: string;
       };
       if (!resp.ok) {
@@ -217,6 +222,13 @@ export async function checkForGitHubUpdate(rawRepo: string): Promise<UpdateCheck
           status: 'error',
           currentVersion,
           error: payload.error || `Не удалось проверить обновления (HTTP ${resp.status}).`,
+        };
+      }
+      if (payload.found === false) {
+        return {
+          status: 'up-to-date',
+          currentVersion,
+          error: payload.message,
         };
       }
       release = payload as GitHubReleaseInfo;

@@ -11,10 +11,37 @@ use ai_local::LocalAiEngineStatus;
 use pptx_native::NativeSlidePayload;
 use serde::Serialize;
 use std::fs;
-use storage::{atomic_write_bytes, list_workspace_files, resolve_workspace_dir, sanitize_filename, WorkspaceFileMeta};
+use std::path::PathBuf;
+use storage::{
+    atomic_write_bytes, list_workspace_files, resolve_workspace_dir, sanitize_filename,
+    WorkspaceFileMeta,
+};
 use tauri::AppHandle;
 use workspace_bundle::{FileIntegrityEntry, WorkspaceStats};
 use xlsx_native::NativeSheetPayload;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::{Emitter, Manager};
+
+const SUPPORTED_EXTS: &[&str] = &["docx", "xlsx", "xls", "ods", "pptx", "csv", "omnioffice", "json"];
+
+fn is_supported_office_path(raw: &str) -> bool {
+    let p = PathBuf::from(raw);
+    if !p.is_file() {
+        return false;
+    }
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| SUPPORTED_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn find_first_office_arg(args: &[String]) -> Option<String> {
+    args.iter()
+        .skip(1)
+        .find(|arg| !arg.starts_with('-') && is_supported_office_path(arg))
+        .cloned()
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,10 +59,39 @@ fn get_native_runtime_info(app: AppHandle) -> Result<NativeRuntimeInfo, String> 
     Ok(NativeRuntimeInfo {
         platform: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
-        engine: "Rust + Tauri v2 (Native WebView + OpenXML + Local AI / Windows Copilot)".to_string(),
+        engine: "Rust + Tauri v2 (calamine + rust_xlsxwriter + OpenXML + File Associations + Local AI)".to_string(),
         workspace_dir: dir.to_string_lossy().to_string(),
         google_dependency: false,
     })
+}
+
+#[tauri::command]
+fn get_launch_file_path_native() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    find_first_office_arg(&args)
+}
+
+#[tauri::command]
+fn read_document_from_path_native(full_path: String) -> Result<Vec<u8>, String> {
+    if !is_supported_office_path(&full_path) {
+        return Err("Неподдерживаемый тип файла или файл не найден.".to_string());
+    }
+    fs::read(&full_path).map_err(|e| format!("Не удалось прочитать файл «{full_path}»: {e}"))
+}
+
+#[tauri::command]
+fn save_document_to_path_native(full_path: String, bytes: Vec<u8>) -> Result<String, String> {
+    let target = PathBuf::from(&full_path);
+    let ext_ok = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| SUPPORTED_EXTS.contains(&ext.to_ascii_lowercase().as_str()) || ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("html"))
+        .unwrap_or(false);
+    if !ext_ok {
+        return Err("Разрешено сохранение только офисных форматов (.docx, .xlsx, .pptx, .pdf, .html, .csv, .omnioffice).".to_string());
+    }
+    atomic_write_bytes(&target, &bytes)?;
+    Ok(target.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -160,11 +216,41 @@ pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init());
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if let Some(file_path) = find_first_office_arg(&args) {
+                let _ = app.emit("omnioffice://open-file", file_path);
+            }
+        }))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if matches!(event.state, tauri_plugin_global_shortcut::ShortcutState::Pressed) {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                        let _ = app.emit("omnioffice://toggle-voice", true);
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            use tauri_plugin_global_shortcut::GlobalShortcutExt;
+            let _ = app.global_shortcut().register("Alt+Shift+V");
+            Ok(())
+        });
 
     builder
         .invoke_handler(tauri::generate_handler![
             get_native_runtime_info,
+            get_launch_file_path_native,
+            read_document_from_path_native,
+            save_document_to_path_native,
             list_workspace_documents,
             save_document_native,
             open_document_native,

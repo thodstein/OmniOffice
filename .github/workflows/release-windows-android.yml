@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Номер версии релиза (например: 1.1.0, 1.2.0)'
+        description: 'Номер версии релиза (например: 2.1.0, 2.2.0)'
         required: true
         type: string
-        default: '1.1.0'
+        default: '2.1.0'
       prerelease:
         description: 'Пометить как пре-релиз (Pre-release)'
         required: false
@@ -17,7 +17,7 @@ on:
         description: 'Описание изменений для вкладки Releases и автообновления'
         required: false
         type: string
-        default: 'Релиз OmniOffice с автообновлением, SQL Power Query (AlaSQL), подсветкой кода (Highlight.js), сжатыми снимками (LZ-String) и анализом контраста тем (Chroma.js).'
+        default: 'Релиз OmniOffice v2.1: оффлайн-распознавание речи Whisper (WASM/ONNX), оффлайн-орфография RU+EN (nspell), точный предпросмотр DOCX (docx-preview), студия векторных блок-схем (Visio/BPMN), синхронизация QR/WebDAV, Rust calamine + rust_xlsxwriter и ассоциации файлов ОС.'
 
 permissions:
   contents: write

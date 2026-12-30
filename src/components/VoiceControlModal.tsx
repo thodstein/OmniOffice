@@ -2,9 +2,13 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   CheckCircle2,
   Clock,
+  Cpu,
+  Download,
   FileSpreadsheet,
   FileText,
+  Globe,
   HelpCircle,
+  Loader2,
   Mic,
   MicOff,
   Moon,
@@ -29,6 +33,11 @@ import {
   isSpeechRecognitionSupported,
   isSpeechSynthesisSupported,
 } from '../utils/voiceEngine';
+import type {
+  VoiceEngineMode,
+  WhisperLoadProgress,
+  WhisperModelId,
+} from '../utils/offlineWhisperStt';
 
 export interface VoiceHistoryEntry {
   id: string;
@@ -49,6 +58,12 @@ interface VoiceControlModalProps {
   isDarkMode: boolean;
   voiceContext: VoiceAppContext;
   commandHistory?: VoiceHistoryEntry[];
+  voiceEngineMode?: VoiceEngineMode;
+  onChangeVoiceEngineMode?: (mode: VoiceEngineMode) => void;
+  whisperModelId?: WhisperModelId;
+  onChangeWhisperModelId?: (modelId: WhisperModelId) => void;
+  whisperProgress?: WhisperLoadProgress | null;
+  onWarmupWhisper?: () => void;
 }
 
 const ACCENT_BY_MODULE: Record<
@@ -95,6 +110,12 @@ export function VoiceControlModal({
   activeModule,
   voiceContext,
   commandHistory = [],
+  voiceEngineMode = 'browser',
+  onChangeVoiceEngineMode,
+  whisperModelId = 'Xenova/whisper-tiny',
+  onChangeWhisperModelId,
+  whisperProgress = null,
+  onWarmupWhisper,
 }: VoiceControlModalProps) {
   const [selectedCategory, setSelectedCategory] = useState<'all' | VoiceCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -204,7 +225,11 @@ export function VoiceControlModal({
               </h2>
               <p className="text-xs text-[#525C6E] dark:text-[#94A3B8] truncate">
                 20 команд · Word, Excel ({voiceContext.excelActiveCell || 'C7'}), PowerPoint и ИИ Copilot ·{' '}
-                {hasSpeechRec ? 'Web Speech API' : 'Ручной ввод команд'}
+                {voiceEngineMode === 'whisper'
+                  ? `Оффлайн Whisper (${whisperModelId.replace('Xenova/', '')})`
+                  : hasSpeechRec
+                    ? 'Web Speech API'
+                    : 'Ручной ввод команд'}
               </p>
             </div>
           </div>
@@ -306,12 +331,18 @@ export function VoiceControlModal({
 
               <div>
                 <div className="text-sm font-semibold text-[#1E2430] dark:text-[#F8FAFC]">
-                  {isListening ? 'Идёт запись голосовой команды...' : 'Готово к приёму команд'}
+                  {isListening
+                    ? voiceEngineMode === 'whisper'
+                      ? 'Идёт локальная запись PCM для Whisper...'
+                      : 'Идёт запись голосовой команды...'
+                    : 'Готово к приёму команд'}
                 </div>
                 <p className="text-xs text-[#525C6E] dark:text-[#94A3B8]">
                   {isListening
-                    ? 'Говорите свободно — команда выполнится автоматически после паузы.'
-                    : 'Нажмите на микрофон, клавиши Alt+V или введите фразу вручную ниже.'}
+                    ? voiceEngineMode === 'whisper'
+                      ? 'Нажмите на микрофон ещё раз — Whisper расшифрует запись полностью оффлайн.'
+                      : 'Говорите свободно — команда выполнится автоматически после паузы.'
+                    : 'Нажмите на микрофон, клавиши Alt+V (или Alt+Shift+V в Desktop) либо введите фразу ниже.'}
                 </p>
               </div>
             </div>
@@ -352,6 +383,93 @@ export function VoiceControlModal({
               </button>
             </div>
           </div>
+
+          {/* Speech Engine Selector: Browser Web Speech API vs Offline Whisper WASM/ONNX */}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs dark:border-[#334155] dark:bg-[#0F172A]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-[#334155] dark:text-[#CBD5E1] mr-1">
+                Движок речи:
+              </span>
+              <button
+                type="button"
+                onClick={() => onChangeVoiceEngineMode?.('browser')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors ${
+                  voiceEngineMode === 'browser'
+                    ? `${accent.solid} text-white`
+                    : 'bg-white text-[#475569] border border-[#CBD5E1] hover:bg-[#F1F5F9] dark:border-[#475569] dark:bg-[#1E293B] dark:text-[#CBD5E1]'
+                }`}
+              >
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Браузер (Web Speech)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeVoiceEngineMode?.('whisper')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors ${
+                  voiceEngineMode === 'whisper'
+                    ? `${accent.solid} text-white`
+                    : 'bg-white text-[#475569] border border-[#CBD5E1] hover:bg-[#F1F5F9] dark:border-[#475569] dark:bg-[#1E293B] dark:text-[#CBD5E1]'
+                }`}
+              >
+                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Оффлайн Whisper (WASM/ONNX)</span>
+              </button>
+            </div>
+
+            {voiceEngineMode === 'whisper' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  aria-label="Выбор модели Whisper ONNX"
+                  value={whisperModelId}
+                  onChange={(e) => onChangeWhisperModelId?.(e.target.value as WhisperModelId)}
+                  className="rounded-md border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-medium text-[#1E2430] focus:border-[#185ABD] focus:outline-none dark:border-[#475569] dark:bg-[#1E293B] dark:text-[#F1F5F9]"
+                >
+                  <option value="Xenova/whisper-tiny">whisper-tiny (быстрая, ~40 МБ)</option>
+                  <option value="Xenova/whisper-base">whisper-base (точная RU, ~75 МБ)</option>
+                </select>
+                {onWarmupWhisper && (
+                  <button
+                    type="button"
+                    disabled={whisperProgress?.status === 'loading' || whisperProgress?.status === 'transcribing'}
+                    onClick={onWarmupWhisper}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#185ABD] hover:bg-[#EFF6FF] disabled:opacity-60 dark:border-[#475569] dark:bg-[#1E293B] dark:text-[#60A5FA] dark:hover:bg-[#334155]"
+                  >
+                    {whisperProgress?.status === 'loading' || whisperProgress?.status === 'transcribing' ? (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Download className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    <span>Загрузить в кэш</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {voiceEngineMode === 'whisper' && whisperProgress && (
+            <div className="mt-2 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-[11px] dark:border-[#334155] dark:bg-[#0F172A]">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className="font-medium text-[#1E2430] dark:text-[#E2E8F0] truncate">
+                  {whisperProgress.message}
+                </span>
+                <span className="font-mono tabular-nums text-[#525C6E] dark:text-[#94A3B8]">
+                  {whisperProgress.progress}%
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0] dark:bg-[#334155]">
+                <div
+                  className={`h-full transition-all duration-200 ${
+                    whisperProgress.status === 'error'
+                      ? 'bg-[#DC2626]'
+                      : whisperProgress.status === 'ready'
+                        ? 'bg-[#107C41]'
+                        : 'bg-[#185ABD]'
+                  }`}
+                  style={{ width: `${Math.max(4, Math.min(100, whisperProgress.progress))}%` }}
+                />
+              </div>
+            </div>
+          )}
 
           {/* Manual Command Bar */}
           <form onSubmit={handleManualSubmit} className="mt-3 flex items-center gap-2">

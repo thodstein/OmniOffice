@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Least-privilege local filesystem and native dialog capabilities for OmniOffice",
+  "description": "Least-privilege local filesystem, native dialogs, and desktop shortcut capabilities for OmniOffice",
   "windows": ["main"],
   "permissions": [
     "core:default",
