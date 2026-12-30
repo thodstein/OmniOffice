@@ -87,3 +87,54 @@ export function createGlobalSearchIndex(entries: SearchableDocumentEntry[]) {
     },
   };
 }
+
+export function cosineSimilarity(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < len; i++) {
+    const va = a[i] || 0;
+    const vb = b[i] || 0;
+    dot += va * vb;
+    normA += va * va;
+    normB += vb * vb;
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom > 0 ? dot / denom : 0;
+}
+
+export interface SemanticChunkVector {
+  id: string;
+  module: SearchableDocModule;
+  title: string;
+  snippet: string;
+  vector: number[];
+}
+
+export interface SemanticRankedHit {
+  id: string;
+  module: SearchableDocModule;
+  title: string;
+  snippet: string;
+  score: number;
+}
+
+export function rankEmbeddingChunks(
+  queryVector: number[],
+  chunks: SemanticChunkVector[],
+  limit = 6
+): SemanticRankedHit[] {
+  return chunks
+    .map((chunk) => ({
+      id: chunk.id,
+      module: chunk.module,
+      title: chunk.title,
+      snippet: chunk.snippet,
+      score: cosineSimilarity(queryVector, chunk.vector),
+    }))
+    .filter((item) => Number.isFinite(item.score))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+}

@@ -1,7 +1,11 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Download, Gauge, Search, X } from 'lucide-react';
-import { generateVirtualLedgerRows } from '../utils/excelPivotDonor';
+import { Download, Gauge, Loader2, Search, X } from 'lucide-react';
+import {
+  filterVirtualLedgerRows,
+  generateVirtualLedgerRows,
+  type LargeGridRow,
+} from '../utils/excelPivotDonor';
 
 interface ExcelVirtual100kModalProps {
   open: boolean;
@@ -19,35 +23,88 @@ export function ExcelVirtual100kModal({
   const [rowCount, setRowCount] = useState<number>(100_000);
   const [filterText, setFilterText] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'В графике' | 'Риск' | 'Экономия'>('all');
+  const [filteredRows, setFilteredRows] = useState<LargeGridRow[]>([]);
+  const [totalPlan, setTotalPlan] = useState(0);
+  const [totalFact, setTotalFact] = useState(0);
+  const [elapsedMs, setElapsedMs] = useState<number | null>(null);
+  const [isComputing, setIsComputing] = useState(false);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const workerRef = useRef<Worker | null>(null);
+  const reqIdRef = useRef(0);
 
-  const rawRows = useMemo(() => generateVirtualLedgerRows(rowCount), [rowCount]);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
-  const { filteredRows, totalPlan, totalFact } = useMemo(() => {
-    const q = filterText.trim().toLowerCase();
-    let planSum = 0;
-    let factSum = 0;
-    const out = [];
-    for (let i = 0; i < rawRows.length; i++) {
-      const r = rawRows[i];
-      if (statusFilter !== 'all' && r.status !== statusFilter) continue;
-      if (
-        q &&
-        !(
-          r.region.toLowerCase().includes(q) ||
-          r.department.toLowerCase().includes(q) ||
-          r.category.toLowerCase().includes(q) ||
-          r.date.includes(q)
-        )
-      ) {
-        continue;
-      }
-      out.push(r);
-      planSum += r.plan;
-      factSum += r.fact;
+  useEffect(() => {
+    if (!open) {
+      workerRef.current?.terminate();
+      workerRef.current = null;
+      return;
     }
-    return { filteredRows: out, totalPlan: planSum, totalFact: factSum };
-  }, [rawRows, filterText, statusFilter]);
+
+    let worker: Worker | null = null;
+    if (typeof Worker !== 'undefined') {
+      try {
+        worker = new Worker(new URL('../workers/excel100kWorker.ts', import.meta.url), {
+          type: 'module',
+        });
+        worker.onmessage = (ev: MessageEvent<{
+          requestId: number;
+          filteredRows: LargeGridRow[];
+          totalPlan: number;
+          totalFact: number;
+          elapsedMs: number;
+        }>) => {
+          if (ev.data.requestId !== reqIdRef.current) return;
+          setFilteredRows(ev.data.filteredRows);
+          setTotalPlan(ev.data.totalPlan);
+          setTotalFact(ev.data.totalFact);
+          setElapsedMs(ev.data.elapsedMs);
+          setIsComputing(false);
+        };
+        workerRef.current = worker;
+      } catch {
+        workerRef.current = null;
+      }
+    }
+
+    return () => {
+      worker?.terminate();
+      workerRef.current = null;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const nextId = reqIdRef.current + 1;
+    reqIdRef.current = nextId;
+
+    if (workerRef.current) {
+      setIsComputing(true);
+      workerRef.current.postMessage({
+        requestId: nextId,
+        rowCount,
+        filterText,
+        statusFilter,
+      });
+    } else {
+      const t0 = performance.now();
+      const raw = generateVirtualLedgerRows(rowCount);
+      const res = filterVirtualLedgerRows(raw, filterText, statusFilter);
+      setFilteredRows(res.filteredRows);
+      setTotalPlan(res.totalPlan);
+      setTotalFact(res.totalFact);
+      setElapsedMs(Math.max(1, Math.round(performance.now() - t0)));
+      setIsComputing(false);
+    }
+  }, [open, rowCount, filterText, statusFilter]);
 
   const rowVirtualizer = useVirtualizer({
     count: filteredRows.length,
@@ -85,22 +142,24 @@ export function ExcelVirtual100kModal({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') onClose();
-      }}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4"
     >
       <div className="flex h-[88vh] w-full max-w-6xl flex-col rounded-t-2xl sm:rounded-lg border border-[#D8DDE6] dark:border-[#334155] bg-white dark:bg-[#1E293B] shadow-xl">
         <div className="flex items-center justify-between border-b border-[#E2E5EC] dark:border-[#334155] px-5 py-3.5">
           <div className="flex items-center gap-2">
-            <Gauge className="h-4 w-4 text-[#107C41]" aria-hidden="true" />
+            {isComputing ? (
+              <Loader2 className="h-4 w-4 animate-spin text-[#107C41]" aria-hidden="true" />
+            ) : (
+              <Gauge className="h-4 w-4 text-[#107C41]" aria-hidden="true" />
+            )}
             <div>
               <h2 className="font-display text-sm font-semibold text-[#1E2430] dark:text-[#F8FAFC]">
-                Excel 100K — Виртуализация больших таблиц (@tanstack/react-virtual)
+                Excel 100K — Виртуализация + Web Worker (@tanstack/react-virtual)
               </h2>
               <p className="text-[11px] text-[#525C6E] dark:text-[#94A3B8] tabular-nums">
                 Строк: {filteredRows.length.toLocaleString('ru-RU')} из {rowCount.toLocaleString('ru-RU')} · План:{' '}
                 {(totalPlan / 1_000_000).toFixed(1)} млн ₽ · Факт: {(totalFact / 1_000_000).toFixed(1)} млн ₽
+                {elapsedMs !== null ? ` · Web Worker: ${elapsedMs} мс` : ''}
               </p>
             </div>
           </div>
@@ -108,7 +167,7 @@ export function ExcelVirtual100kModal({
             type="button"
             onClick={onClose}
             aria-label="Закрыть виртуальную таблицу 100K"
-            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded text-[#525C6E] dark:text-[#94A3B8] hover:bg-[#F3F4F6] dark:hover:bg-[#334155]"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded text-[#525C6E] dark:text-[#94A3B8] hover:bg-[#F3F4F6] dark:hover:bg-[#334155]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -121,7 +180,7 @@ export function ExcelVirtual100kModal({
                 key={preset}
                 type="button"
                 onClick={() => setRowCount(preset)}
-                className={`rounded border px-2.5 py-1 font-mono text-[11px] font-semibold ${
+                className={`rounded border px-2.5 py-1.5 font-mono text-[11px] font-semibold ${
                   rowCount === preset
                     ? 'border-[#107C41] bg-[#107C41] text-white'
                     : 'border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] text-[#334155] dark:text-[#CBD5E1]'
@@ -138,7 +197,7 @@ export function ExcelVirtual100kModal({
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
                 placeholder="Фильтр (регион, отдел, дата)..."
-                className="rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] pl-7 pr-3 py-1 text-xs text-[#1E2430] dark:text-[#F1F5F9] focus:border-[#107C41] focus:outline-none"
+                className="rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] pl-7 pr-3 py-1.5 text-xs text-[#1E2430] dark:text-[#F1F5F9] focus:border-[#107C41] focus:outline-none"
               />
             </div>
 
@@ -146,7 +205,7 @@ export function ExcelVirtual100kModal({
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
               aria-label="Фильтр по статусу"
-              className="rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] px-2.5 py-1 text-xs text-[#1E2430] dark:text-[#F1F5F9]"
+              className="rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] px-2.5 py-1.5 text-xs text-[#1E2430] dark:text-[#F1F5F9]"
             >
               <option value="all">Все статусы</option>
               <option value="В графике">В графике</option>
@@ -158,7 +217,7 @@ export function ExcelVirtual100kModal({
           <button
             type="button"
             onClick={handleExportSampleCsv}
-            className="inline-flex items-center gap-1.5 rounded border border-[#107C41]/40 bg-white dark:bg-[#1E293B] px-2.5 py-1 font-semibold text-[#107C41] hover:bg-[#ECFDF5]"
+            className="inline-flex items-center gap-1.5 rounded border border-[#107C41]/40 bg-white dark:bg-[#1E293B] px-2.5 py-1.5 font-semibold text-[#107C41] hover:bg-[#ECFDF5] dark:hover:bg-[#334155]"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Экспорт CSV</span>

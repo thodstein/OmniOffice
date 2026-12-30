@@ -29,22 +29,22 @@ export function ConfirmDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1E2430]/45 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/60 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
     >
-      <div className="w-full max-w-lg rounded-lg border border-[#E2E5EC] bg-white shadow-lg">
-        <div className="flex items-start justify-between gap-4 border-b border-[#E2E5EC] px-6 py-4">
+      <div className="w-full max-w-lg rounded-xl border border-[#E2E5EC] dark:border-[#334155] bg-white dark:bg-[#1E293B] shadow-2xl">
+        <div className="flex items-start justify-between gap-4 border-b border-[#E2E5EC] dark:border-[#334155] px-6 py-4">
           <div className="flex items-center gap-3">
             {variant === 'danger' ? (
               <AlertTriangle className="h-5 w-5 shrink-0 text-[#DC2626]" aria-hidden="true" />
             ) : (
-              <ShieldCheck className="h-5 w-5 shrink-0 text-[#185ABD]" aria-hidden="true" />
+              <ShieldCheck className="h-5 w-5 shrink-0 text-[#185ABD] dark:text-[#60A5FA]" aria-hidden="true" />
             )}
             <h2
               id="confirm-dialog-title"
-              className="font-display text-base font-semibold text-[#1E2430]"
+              className="font-display text-base font-semibold text-[#1E2430] dark:text-[#F8FAFC]"
             >
               {title}
             </h2>
@@ -54,16 +54,16 @@ export function ConfirmDialog({
             onClick={onCancel}
             disabled={isBusy}
             aria-label="Закрыть окно подтверждения"
-            className="rounded p-1 text-[#525C6E] transition-colors hover:bg-[#F3F4F6] hover:text-[#1E2430]"
+            className="rounded p-1 text-[#525C6E] dark:text-[#94A3B8] transition-colors hover:bg-[#F3F4F6] dark:hover:bg-[#334155] hover:text-[#1E2430] dark:hover:text-[#F8FAFC]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-3 px-6 py-5 text-sm leading-relaxed text-[#334155]">
+        <div className="space-y-3 px-6 py-5 text-sm leading-relaxed text-[#334155] dark:text-[#CBD5E1]">
           <p>{description}</p>
           {details && details.length > 0 && (
-            <ul className="space-y-1.5 rounded-md border border-[#E2E5EC] bg-[#F8FAFC] px-4 py-3 text-xs text-[#334155]">
+            <ul className="space-y-1.5 rounded-md border border-[#E2E5EC] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#0F172A] px-4 py-3 text-xs text-[#334155] dark:text-[#CBD5E1]">
               {details.map((item, idx) => (
                 <li key={idx} className="break-words">
                   • {item}
@@ -73,12 +73,12 @@ export function ConfirmDialog({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-3 border-t border-[#E2E5EC] bg-[#F8FAFC] px-6 py-3.5 rounded-b-lg">
+        <div className="flex items-center justify-end gap-3 border-t border-[#E2E5EC] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#0F172A] px-6 py-3.5 rounded-b-xl">
           <button
             type="button"
             onClick={onCancel}
             disabled={isBusy}
-            className="rounded-md border border-[#CBD5E1] bg-white px-4 py-2 text-sm font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] whitespace-nowrap shrink-0"
+            className="rounded-md border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] px-4 py-2 text-sm font-medium text-[#334155] dark:text-[#E2E8F0] transition-colors hover:bg-[#F1F5F9] dark:hover:bg-[#334155] whitespace-nowrap shrink-0"
           >
             {cancelLabel}
           </button>

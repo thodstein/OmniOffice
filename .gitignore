@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+src-tauri/target/
+src-tauri/gen/
+.tauri-keys/
+.playwright-cli/
+

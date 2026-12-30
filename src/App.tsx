@@ -9,13 +9,20 @@ import {
   FileArchive,
   FileSpreadsheet,
   FileText,
+  FolderKanban,
   FolderOpen,
   HardDriveDownload,
   HardDriveUpload,
   Keyboard,
   LayoutTemplate,
+  Maximize2,
+  Mic,
+  Minimize2,
   Moon,
   Presentation,
+  Search,
+  ShieldCheck,
+  Sparkles,
   Sun,
   X,
 } from 'lucide-react';
@@ -24,8 +31,10 @@ import {
   CommandPaletteModal,
   type CommandPaletteAction,
   type CrossDocSearchHit,
+  type SemanticInputChunk,
 } from './components/CommandPaletteModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { DocumentLibraryModal } from './components/DocumentLibraryModal';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { NativeFilesHubView } from './components/NativeFilesHubView';
 import {
@@ -41,7 +50,44 @@ import {
   OmniWordEditor,
   type WordDocumentState,
 } from './components/OmniWordEditor';
+import { SuiteAuditModal } from './components/SuiteAuditModal';
 import { TemplateGalleryModal } from './components/TemplateGalleryModal';
+import { ProToolkitModal } from './components/ProToolkitModal';
+import { VoiceFloatingHud } from './components/VoiceFloatingHud';
+import { VoiceControlModal, type VoiceHistoryEntry } from './components/VoiceControlModal';
+import {
+  createSpeechRecognitionSession,
+  parseVoiceCommand,
+  speakVoiceText,
+  stopSpeaking,
+  isSpeechRecognitionSupported,
+  type VoiceAppContext,
+  type VoiceParseResult,
+} from './utils/voiceEngine';
+import {
+  applySmartRussianTypography,
+  buildRussianInvoiceHtml,
+  numberHeadingsAndBuildToc,
+  redactPiiLocal,
+} from './utils/proOfficeFeatures';
+import {
+  createLibraryEntry,
+  deleteLibraryEntry,
+  duplicateLibraryEntry,
+  loadLibraryFromStorage,
+  saveLibraryToStorage,
+  togglePinEntry,
+  upsertLibraryEntry,
+  type DocumentLibraryEntry,
+  type LibraryDocModule,
+} from './utils/documentLibrary';
+import {
+  runUnifiedSuiteAudit,
+  type SuiteAuditIssue,
+  type SuiteAuditReport,
+} from './utils/suiteAuditor';
+import type { DocumentCommandOp } from './utils/aiDocumentActions';
+import type { CellGrid } from './utils/formulaEngine';
 import { clearCachedToken, googleSignIn, initAuth, logout } from './services/googleAuth';
 import {
   deleteDriveFile,
@@ -57,6 +103,7 @@ import {
   loadAutoUpdateSettings,
   saveAutoUpdateSettings,
 } from './services/autoUpdateService';
+import { createGlobalSearchIndex, type SearchableDocumentEntry } from './utils/globalSearchEngine';
 import type { DriveFileItem } from './types/office';
 import {
   buildPptxBlob,
@@ -131,6 +178,26 @@ export default function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [templateGalleryOpen, setTemplateGalleryOpen] = useState(false);
+  const [proToolkitOpen, setProToolkitOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryEntries, setLibraryEntries] = useState<DocumentLibraryEntry[]>(() =>
+    loadLibraryFromStorage()
+  );
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditReport, setAuditReport] = useState<SuiteAuditReport | null>(null);
+  const [focusMode, setFocusMode] = useState(false);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [isVoiceListening, setIsVoiceListening] = useState(false);
+  const [lastVoiceTranscript, setLastVoiceTranscript] = useState<string>('');
+  const [lastVoiceResult, setLastVoiceResult] = useState<VoiceParseResult | null>(null);
+  const [voiceHistory, setVoiceHistory] = useState<VoiceHistoryEntry[]>([]);
+  const [isSpeakingTts, setIsSpeakingTts] = useState(false);
+  const voiceSessionRef = useRef<ReturnType<typeof createSpeechRecognitionSession> | null>(null);
+  const voiceContextRef = useRef<VoiceAppContext>({
+    activeModule: 'word',
+    isDarkMode: false,
+  });
+  const executeVoiceActionRef = useRef<(res: VoiceParseResult) => void>(() => {});
 
   // Feature 20: MS Office Dark Chrome theme toggle (persisted)
   const [darkChrome, setDarkChrome] = useState<boolean>(() => {
@@ -176,6 +243,26 @@ export default function App() {
     id: string;
     slide: SlideDocumentItem;
   } | null>(null);
+  const [incomingWordCommands, setIncomingWordCommands] = useState<{
+    id: string;
+    ops: DocumentCommandOp[];
+  } | null>(null);
+  const [incomingExcelCommands, setIncomingExcelCommands] = useState<{
+    id: string;
+    ops: DocumentCommandOp[];
+  } | null>(null);
+  const [incomingSlidesCommands, setIncomingSlidesCommands] = useState<{
+    id: string;
+    ops: DocumentCommandOp[];
+  } | null>(null);
+  const [canUndoAiCommand, setCanUndoAiCommand] = useState(false);
+  const aiUndoStackRef = useRef<
+    Array<{
+      word: { title: string; html: string; headerText?: string; footerText?: string; watermarkText?: string };
+      excel: { title: string; sheets: ExcelSheetData[]; stylesBySheet?: Record<string, Record<string, CellStyle>> };
+      slides: { title: string; slides: SlideDocumentItem[] };
+    }>
+  >([]);
   const [pendingAiPrompt, setPendingAiPrompt] = useState<{
     id: string;
     prompt: string;
@@ -251,6 +338,10 @@ export default function App() {
       return next;
     });
   }, []);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [section, officeMode]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkChrome);
@@ -393,35 +484,732 @@ export default function App() {
     };
   }, [showToast]);
 
-  // Global Ctrl+K Command Palette, Ctrl+Shift+A AI Copilot & Ctrl+/ Shortcuts
+  // Persist Document Library entries to localStorage
+  useEffect(() => {
+    saveLibraryToStorage(libraryEntries);
+  }, [libraryEntries]);
+
+  // Global Keyboard Shortcuts: Ctrl+K, Ctrl+O, Ctrl+Shift+F, Ctrl+Shift+A, Ctrl+/, Alt+V, Esc
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && key === 'k') {
         e.preventDefault();
         setCommandPaletteOpen((open) => !open);
-      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 'o') {
+        e.preventDefault();
+        setLibraryOpen((open) => !open);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'f') {
+        e.preventDefault();
+        setFocusMode((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'a') {
         e.preventDefault();
         setAiPanelOpen((open) => !open);
       } else if ((e.ctrlKey || e.metaKey) && e.key === '/') {
         e.preventDefault();
         setShortcutsOpen((open) => !open);
+      } else if (e.altKey && (key === 'v' || key === 'м')) {
+        e.preventDefault();
+        setVoiceModalOpen((open) => !open);
+      } else if (
+        e.key === 'Escape' &&
+        focusMode &&
+        !commandPaletteOpen &&
+        !libraryOpen &&
+        !auditOpen &&
+        !voiceModalOpen &&
+        !proToolkitOpen &&
+        !templateGalleryOpen &&
+        !shortcutsOpen
+      ) {
+        setFocusMode(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [
+    focusMode,
+    commandPaletteOpen,
+    libraryOpen,
+    auditOpen,
+    voiceModalOpen,
+    proToolkitOpen,
+    templateGalleryOpen,
+    shortcutsOpen,
+  ]);
 
   const getActiveDocumentContext = useCallback((): string => {
     if (officeMode === 'word') {
-      return `Заголовок: ${wordRef.current.title}\n\n${wordRef.current.plainText}`;
+      return `Заголовок: ${wordRef.current.title}\n\nТекст:\n${wordRef.current.plainText}`;
     }
     if (officeMode === 'excel') {
-      return `Книга: ${excelRef.current.title}\nЛисты: ${excelRef.current.sheets.map((s) => s.name).join(', ')}\n\nCSV активного листа:\n${excelRef.current.csv}`;
+      const sheetDetails = excelRef.current.sheets
+        .slice(0, 4)
+        .map((sh) => {
+          const cells = Object.entries(sh.grid)
+            .slice(0, 120)
+            .map(([ref, val]) => `${ref}: ${val}`)
+            .join(' | ');
+          return `Лист «${sh.name}»: ${cells}`;
+        })
+        .join('\n');
+      return `Книга: ${excelRef.current.title}\n${sheetDetails}\n\nCSV активного листа:\n${excelRef.current.csv}`;
     }
     return `Презентация: ${slidesRef.current.title}\nСлайды:\n${slidesRef.current.slides
-      .map((s, idx) => `${idx + 1}. ${s.title} — ${s.subtitle}\n${s.body}`)
+      .map((s, idx) => `${idx + 1}. [${s.layout || 'bullets'}] ${s.title} — ${s.subtitle}\n${s.body}`)
       .join('\n\n')}`;
   }, [officeMode]);
+
+  const executeAiCommandBatch = useCallback(
+    (ops: DocumentCommandOp[]) => {
+      if (!ops || ops.length === 0) return;
+      aiUndoStackRef.current = [
+        ...aiUndoStackRef.current.slice(-9),
+        {
+          word: {
+            title: wordRef.current.title,
+            html: wordRef.current.html,
+            headerText: wordRef.current.headerText,
+            footerText: wordRef.current.footerText,
+            watermarkText: wordRef.current.watermarkText,
+          },
+          excel: {
+            title: excelRef.current.title,
+            sheets: JSON.parse(JSON.stringify(excelRef.current.sheets)) as ExcelSheetData[],
+            stylesBySheet: excelRef.current.stylesBySheet,
+          },
+          slides: {
+            title: slidesRef.current.title,
+            slides: JSON.parse(JSON.stringify(slidesRef.current.slides)) as SlideDocumentItem[],
+          },
+        },
+      ];
+      setCanUndoAiCommand(true);
+
+      const wordOps = ops.filter((o) => o.type.startsWith('word_'));
+      const excelOps = ops.filter((o) => o.type.startsWith('excel_'));
+      const slidesOps = ops.filter((o) => o.type.startsWith('slides_'));
+      const switchOp = ops.find((o) => o.type === 'switch_module');
+
+      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      if (wordOps.length > 0) setIncomingWordCommands({ id: `wc-${stamp}`, ops: wordOps });
+      if (excelOps.length > 0) setIncomingExcelCommands({ id: `ec-${stamp}`, ops: excelOps });
+      if (slidesOps.length > 0) setIncomingSlidesCommands({ id: `sc-${stamp}`, ops: slidesOps });
+
+      if (switchOp && switchOp.type === 'switch_module') {
+        setOfficeMode(switchOp.mode);
+        setSection('office');
+      } else if (excelOps.length > 0 && wordOps.length === 0 && slidesOps.length === 0) {
+        setOfficeMode('excel');
+        setSection('office');
+      } else if (slidesOps.length > 0 && wordOps.length === 0 && excelOps.length === 0) {
+        setOfficeMode('powerpoint');
+        setSection('office');
+      } else if (wordOps.length > 0 && excelOps.length === 0 && slidesOps.length === 0) {
+        setOfficeMode('word');
+        setSection('office');
+      }
+
+      showToast(`ИИ выполнил операций в документе: ${ops.length}.`);
+    },
+    [showToast]
+  );
+
+  const undoLastAiCommandBatch = useCallback((): boolean => {
+    const prev = aiUndoStackRef.current.pop();
+    setCanUndoAiCommand(aiUndoStackRef.current.length > 0);
+    if (!prev) {
+      showToast('Нет операций ИИ для отката.');
+      return false;
+    }
+    const stamp = `undo-${Date.now()}`;
+    setIncomingWordCommands({
+      id: stamp,
+      ops: [
+        { type: 'word_replace_html', title: prev.word.title, html: prev.word.html },
+        {
+          type: 'word_set_header_footer',
+          headerText: prev.word.headerText,
+          footerText: prev.word.footerText,
+          watermarkText: prev.word.watermarkText,
+        },
+      ],
+    });
+    setIncomingExcel({
+      id: stamp,
+      title: prev.excel.title,
+      sheets: prev.excel.sheets,
+      stylesBySheet: prev.excel.stylesBySheet,
+    });
+    setIncomingSlides({
+      id: stamp,
+      title: prev.slides.title,
+      slides: prev.slides.slides,
+    });
+    showToast('Правки ИИ отменены — документы восстановлены.');
+    return true;
+  }, [showToast]);
+
+  const getLiveVoiceContext = useCallback((): VoiceAppContext => {
+    const slidesList = slidesRef.current.slides || [];
+    const activeSlideIdx = slidesRef.current.activeIndex ?? 0;
+    const activeSlide = slidesList[activeSlideIdx] || slidesList[0];
+    return {
+      activeModule: section === 'files' ? 'files' : officeMode,
+      isDarkMode: darkChrome,
+      wordText: wordRef.current.plainText,
+      excelActiveCell: excelRef.current.selectedCell || 'C7',
+      excelActiveCellValue: excelRef.current.selectedCellValue,
+      activeSlideNotes: activeSlide?.notes,
+    };
+  }, [section, officeMode, darkChrome]);
+
+  const handleSaveModuleToLibrary = useCallback(
+    (mod: LibraryDocModule) => {
+      if (mod === 'word') {
+        const entry = createLibraryEntry({
+          module: 'word',
+          title: wordRef.current.title || 'Документ Word',
+          wordPayload: {
+            html: wordRef.current.html,
+            plainText: wordRef.current.plainText,
+          },
+        });
+        setLibraryEntries((prev) => upsertLibraryEntry(prev, entry));
+        showToast(`Документ Word «${entry.title}» сохранён в библиотеку.`);
+      } else if (mod === 'excel') {
+        const entry = createLibraryEntry({
+          module: 'excel',
+          title: excelRef.current.title || 'Книга Excel',
+          excelPayload: {
+            sheets: JSON.parse(JSON.stringify(excelRef.current.sheets)) as ExcelSheetData[],
+            stylesBySheet: excelRef.current.stylesBySheet,
+          },
+        });
+        setLibraryEntries((prev) => upsertLibraryEntry(prev, entry));
+        showToast(`Книга Excel «${entry.title}» сохранена в библиотеку.`);
+      } else {
+        const entry = createLibraryEntry({
+          module: 'powerpoint',
+          title: slidesRef.current.title || 'Презентация',
+          slidesPayload: {
+            slides: JSON.parse(JSON.stringify(slidesRef.current.slides)) as SlideDocumentItem[],
+          },
+        });
+        setLibraryEntries((prev) => upsertLibraryEntry(prev, entry));
+        showToast(`Презентация «${entry.title}» сохранена в библиотеку.`);
+      }
+    },
+    [showToast]
+  );
+
+  const handleSaveAllThreeToLibrary = useCallback(() => {
+    const wEntry = createLibraryEntry({
+      module: 'word',
+      title: wordRef.current.title || 'Документ Word',
+      wordPayload: {
+        html: wordRef.current.html,
+        plainText: wordRef.current.plainText,
+      },
+    });
+    const eEntry = createLibraryEntry({
+      module: 'excel',
+      title: excelRef.current.title || 'Книга Excel',
+      excelPayload: {
+        sheets: JSON.parse(JSON.stringify(excelRef.current.sheets)) as ExcelSheetData[],
+        stylesBySheet: excelRef.current.stylesBySheet,
+      },
+    });
+    const sEntry = createLibraryEntry({
+      module: 'powerpoint',
+      title: slidesRef.current.title || 'Презентация',
+      slidesPayload: {
+        slides: JSON.parse(JSON.stringify(slidesRef.current.slides)) as SlideDocumentItem[],
+      },
+    });
+    setLibraryEntries((prev) =>
+      upsertLibraryEntry(upsertLibraryEntry(upsertLibraryEntry(prev, wEntry), eEntry), sEntry)
+    );
+    showToast('Сохранены все 3 документа пакета (Word, Excel и PowerPoint) в библиотеку.');
+  }, [showToast]);
+
+  const handleOpenLibraryEntry = useCallback(
+    (entry: DocumentLibraryEntry) => {
+      const stamp = `lib-${Date.now()}`;
+      if (entry.module === 'word' && entry.wordPayload) {
+        setIncomingWord({ id: stamp, title: entry.title, content: entry.wordPayload.html });
+        setOfficeMode('word');
+        setSection('office');
+      } else if (entry.module === 'excel' && entry.excelPayload) {
+        setIncomingExcel({
+          id: stamp,
+          title: entry.title,
+          sheets: entry.excelPayload.sheets,
+          stylesBySheet: entry.excelPayload.stylesBySheet,
+        });
+        setOfficeMode('excel');
+        setSection('office');
+      } else if (entry.module === 'powerpoint' && entry.slidesPayload) {
+        setIncomingSlides({ id: stamp, title: entry.title, slides: entry.slidesPayload.slides });
+        setOfficeMode('powerpoint');
+        setSection('office');
+      }
+      setLibraryOpen(false);
+      showToast(`Открыт документ из библиотеки: «${entry.title}».`);
+    },
+    [showToast]
+  );
+
+  const runSuiteAuditNow = useCallback(() => {
+    const report = runUnifiedSuiteAudit({
+      word: {
+        title: wordRef.current.title,
+        html: wordRef.current.html,
+        plainText: wordRef.current.plainText,
+      },
+      excel: {
+        title: excelRef.current.title,
+        sheets: excelRef.current.sheets,
+      },
+      slides: {
+        title: slidesRef.current.title,
+        slides: slidesRef.current.slides,
+      },
+    });
+    setAuditReport(report);
+    return report;
+  }, []);
+
+  const handleOpenSuiteAudit = useCallback(() => {
+    runSuiteAuditNow();
+    setAuditOpen(true);
+  }, [runSuiteAuditNow]);
+
+  const handleJumpToAuditIssue = useCallback(
+    (issue: SuiteAuditIssue) => {
+      const target = issue.jumpTarget;
+      if (!target) return;
+      setSection('office');
+      setOfficeMode(target.module);
+      if (target.module === 'excel') {
+        const ops: DocumentCommandOp[] = [];
+        if (target.sheetName) ops.push({ type: 'excel_select_sheet', sheetName: target.sheetName });
+        if (target.cellRef) ops.push({ type: 'excel_select_cell', cell: target.cellRef });
+        if (ops.length > 0) {
+          setIncomingExcelCommands({ id: `audit-jump-${Date.now()}`, ops });
+        }
+      } else if (target.module === 'powerpoint' && typeof target.slideIndex === 'number') {
+        setIncomingSlidesCommands({
+          id: `audit-slide-${Date.now()}`,
+          ops: [{ type: 'slides_navigate', direction: 'jump', slideIndex: target.slideIndex }],
+        });
+      }
+      setAuditOpen(false);
+      showToast(`Переход: ${issue.title}`);
+    },
+    [showToast]
+  );
+
+  const handleAutoFixAuditIssue = useCallback(
+    (issue: SuiteAuditIssue) => {
+      if (issue.autoFixId === 'fix-word-typography') {
+        const res = applySmartRussianTypography(wordRef.current.html);
+        executeAiCommandBatch([{ type: 'word_replace_html', html: res.html }]);
+        showToast(`Типографика Word исправлена (правок: ${res.changes}).`);
+        window.setTimeout(() => runSuiteAuditNow(), 120);
+      } else if (issue.autoFixId === 'fix-word-pii') {
+        const res = redactPiiLocal(wordRef.current.html);
+        executeAiCommandBatch([{ type: 'word_replace_html', html: res.output }]);
+        showToast(
+          `Персональные данные замаскированы (тел.: ${res.stats.phones}, email: ${res.stats.emails}, карт: ${res.stats.cards}).`
+        );
+        window.setTimeout(() => runSuiteAuditNow(), 120);
+      }
+    },
+    [executeAiCommandBatch, runSuiteAuditNow, showToast]
+  );
+
+  const handleExecuteVoiceAction = useCallback(
+    (result: VoiceParseResult) => {
+      setLastVoiceResult(result);
+      const timeLabel = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+      const spokenPhrase = result.rawPhrase;
+      if (spokenPhrase) {
+        setVoiceHistory((prev) => [
+          {
+            id: `vh-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            phrase: spokenPhrase,
+            feedback: result.feedbackText,
+            time: timeLabel,
+          },
+          ...prev.slice(0, 11),
+        ]);
+      }
+
+      const action = result.action;
+
+      switch (action.type) {
+        case 'switch_module':
+          if (action.module === 'files') {
+            setSection('files');
+          } else {
+            setSection('office');
+            setOfficeMode(action.module);
+          }
+          showToast(result.feedbackText);
+          break;
+
+        case 'switch_theme':
+          if (action.theme === 'dark') {
+            setDarkChrome(true);
+            try {
+              window.localStorage.setItem('omnioffice_dark_chrome', '1');
+            } catch {}
+          } else if (action.theme === 'light') {
+            setDarkChrome(false);
+            try {
+              window.localStorage.setItem('omnioffice_dark_chrome', '0');
+            } catch {}
+          } else {
+            toggleDarkChrome();
+          }
+          showToast(result.feedbackText);
+          break;
+
+        case 'toggle_focus':
+          setFocusMode((prev) => (action.enter !== undefined ? action.enter : !prev));
+          showToast(result.feedbackText);
+          break;
+
+        case 'toggle_fullscreen':
+          if (officeMode === 'powerpoint') {
+            setIncomingSlidesCommands({
+              id: `voice-fs-${Date.now()}`,
+              ops: [{ type: 'slides_present', enter: action.enter !== false }],
+            });
+          } else {
+            if (!document.fullscreenElement) {
+              document.documentElement.requestFullscreen().catch(() => {});
+            } else {
+              document.exitFullscreen().catch(() => {});
+            }
+          }
+          showToast(result.feedbackText);
+          break;
+
+        case 'open_modal':
+          if (action.modal === 'pro') setProToolkitOpen(true);
+          else if (action.modal === 'palette') setCommandPaletteOpen(true);
+          else if (action.modal === 'ai') setAiPanelOpen(true);
+          else if (action.modal === 'templates') setTemplateGalleryOpen(true);
+          else if (action.modal === 'voice') setVoiceModalOpen(true);
+          else if (action.modal === 'library') setLibraryOpen(true);
+          else if (action.modal === 'audit') handleOpenSuiteAudit();
+          showToast(result.feedbackText);
+          break;
+
+        case 'close_modals':
+          setProToolkitOpen(false);
+          setCommandPaletteOpen(false);
+          setTemplateGalleryOpen(false);
+          setVoiceModalOpen(false);
+          setLibraryOpen(false);
+          setAuditOpen(false);
+          setFocusMode(false);
+          showToast('Все открытые окна закрыты.');
+          break;
+
+        case 'word_dictate':
+          setOfficeMode('word');
+          setSection('office');
+          setIncomingWordAppend({
+            id: `voice-dict-${Date.now()}`,
+            html: action.formattedHtml,
+          });
+          showToast(`Надиктовано в Word: «${action.text.slice(0, 40)}»`);
+          break;
+
+        case 'speak_text':
+          setIsSpeakingTts(true);
+          speakVoiceText(action.text, {
+            onEnd: () => setIsSpeakingTts(false),
+            onError: () => setIsSpeakingTts(false),
+          });
+          showToast(result.feedbackText);
+          break;
+
+        case 'stop_speaking':
+          stopSpeaking();
+          setIsSpeakingTts(false);
+          showToast('Озвучивание текста остановлено.');
+          break;
+
+        case 'word_format':
+          setOfficeMode('word');
+          setSection('office');
+          setIncomingWordCommands({
+            id: `voice-wf-${Date.now()}`,
+            ops: [{ type: 'word_format', format: action.format }],
+          });
+          showToast(result.feedbackText);
+          break;
+
+        case 'word_insert_table': {
+          setOfficeMode('word');
+          setSection('office');
+          const r = action.rows || 3;
+          const c = action.cols || 3;
+          const headCols = Array.from({ length: c }, (_, i) => `<th>Колонка ${i + 1}</th>`).join('');
+          const bodyRows = Array.from({ length: Math.max(1, r - 1) }, (_, ri) =>
+            `<tr>${Array.from({ length: c }, (_, ci) => `<td>Ячейка ${ri + 1}.${ci + 1}</td>`).join('')}</tr>`
+          ).join('');
+          const tableHtml = `<table border="1"><thead><tr>${headCols}</tr></thead><tbody>${bodyRows}</tbody></table>`;
+          setIncomingWordAppend({ id: `voice-tbl-${Date.now()}`, html: tableHtml });
+          showToast(`Таблица ${r}×${c} вставлена в Word.`);
+          break;
+        }
+
+        case 'word_insert_template':
+          setOfficeMode('word');
+          setSection('office');
+          if (action.template === 'invoice') {
+            const inv = buildRussianInvoiceHtml({
+              invoiceNumber: `СЧ-${Date.now().toString().slice(-4)}`,
+              dateStr: new Date().toLocaleDateString('ru-RU'),
+              supplier: 'ООО «ОмниОфис Технологии» (ИНН 7701234567)',
+              customer: 'ПАО «Корпоративный Заказчик»',
+              vatRate: 20,
+              vatMode: 'included',
+              items: [
+                { name: 'Лицензия OmniOffice Pro Enterprise', qty: 10, unit: 'шт', price: 15000 },
+                { name: 'Внедрение и настройка локального узла', qty: 1, unit: 'усл', price: 50000 },
+              ],
+            });
+            setIncomingWordAppend({ id: `voice-inv-${Date.now()}`, html: inv.html });
+            showToast('Бухгалтерский счёт с НДС вставлен в Word.');
+          } else if (action.template === 'toc') {
+            const tocRes = numberHeadingsAndBuildToc(wordRef.current.html);
+            executeAiCommandBatch([{ type: 'word_replace_html', html: tocRes.html }]);
+            showToast(`Авто-оглавление сформировано (${tocRes.headingsCount} разделов).`);
+          } else if (action.template === 'watermark') {
+            executeAiCommandBatch([
+              { type: 'word_set_header_footer', watermarkText: action.arg || 'КОНФИДЕНЦИАЛЬНО' },
+            ]);
+          }
+          break;
+
+        case 'word_command':
+          setOfficeMode('word');
+          setSection('office');
+          if (action.action === 'undo') {
+            setIncomingWordCommands({
+              id: `voice-undo-${Date.now()}`,
+              ops: [{ type: 'word_command', action: 'undo' }],
+            });
+            showToast('Последняя правка в Word отменена.');
+          } else if (action.action === 'select_all') {
+            setIncomingWordCommands({
+              id: `voice-sel-${Date.now()}`,
+              ops: [{ type: 'word_command', action: 'select_all' }],
+            });
+            showToast('Весь текст документа Word выделен.');
+          } else if (action.action === 'clear') {
+            executeAiCommandBatch([{ type: 'word_replace_html', html: '<p></p>' }]);
+          } else if (action.action === 'copy') {
+            if (navigator.clipboard) {
+              navigator.clipboard.writeText(wordRef.current.plainText || '').catch(() => {});
+            }
+            showToast('Текст скопирован в буфер обмена.');
+          }
+          break;
+
+        case 'excel_select_cell':
+          setOfficeMode('excel');
+          setSection('office');
+          setIncomingExcelCommands({
+            id: `voice-ecell-${Date.now()}`,
+            ops: [{ type: 'excel_select_cell', cell: action.cell }],
+          });
+          showToast(result.feedbackText);
+          break;
+
+        case 'excel_set_cell_value':
+          setOfficeMode('excel');
+          setSection('office');
+          setIncomingExcelCommands({
+            id: `voice-ec-${Date.now()}`,
+            ops: [{ type: 'excel_set_active_cell', value: action.value, cell: action.cell }],
+          });
+          showToast(result.feedbackText);
+          break;
+
+        case 'excel_insert_formula':
+          setOfficeMode('excel');
+          setSection('office');
+          setIncomingExcelCommands({
+            id: `voice-ef-${Date.now()}`,
+            ops: [{ type: 'excel_set_active_cell', value: action.formula }],
+          });
+          showToast(result.feedbackText);
+          break;
+
+        case 'excel_sheet_action':
+          setOfficeMode('excel');
+          setSection('office');
+          if (action.action === 'create') {
+            setIncomingExcelCommands({
+              id: `voice-es-${Date.now()}`,
+              ops: [
+                {
+                  type: 'excel_add_sheet',
+                  name: action.sheetName,
+                  rows: [
+                    ['Статья', 'Сумма (₽)'],
+                    ['Доходы', '100000'],
+                    ['Расходы', '45000'],
+                    ['Итого чистая прибыль', '=B2-B3'],
+                  ],
+                },
+              ],
+            });
+            showToast(result.feedbackText);
+          } else if (action.action === 'select') {
+            setIncomingExcelCommands({
+              id: `voice-esel-${Date.now()}`,
+              ops: [{ type: 'excel_select_sheet', sheetName: action.sheetName }],
+            });
+            showToast(result.feedbackText);
+          } else if (action.action === 'delete') {
+            setIncomingExcelCommands({
+              id: `voice-edel-${Date.now()}`,
+              ops: [{ type: 'excel_delete_sheet', sheetName: action.sheetName }],
+            });
+            showToast(result.feedbackText);
+          }
+          break;
+
+        case 'excel_show_chart':
+          setOfficeMode('excel');
+          setSection('office');
+          setIncomingExcelCommands({
+            id: `voice-echart-${Date.now()}`,
+            ops: [{ type: 'excel_open_chart', chartType: action.chartType }],
+          });
+          showToast(result.feedbackText);
+          break;
+
+        case 'slides_navigate':
+          setOfficeMode('powerpoint');
+          setSection('office');
+          setIncomingSlidesCommands({
+            id: `voice-sn-${Date.now()}`,
+            ops: [
+              {
+                type: 'slides_navigate',
+                direction: action.direction,
+                slideIndex: action.slideIndex,
+              },
+            ],
+          });
+          showToast(result.feedbackText);
+          break;
+
+        case 'slides_add':
+          setOfficeMode('powerpoint');
+          setSection('office');
+          setIncomingSlidesCommands({
+            id: `voice-sa-${Date.now()}`,
+            ops: [
+              {
+                type: 'slides_add_slide',
+                title: action.title || 'Новый слайд',
+                body: '• Тезис 1\n• Тезис 2\n• Тезис 3',
+                layout:
+                  action.layout === 'kpi'
+                    ? 'metrics'
+                    : action.layout === 'two-column' || action.layout === 'matrix'
+                      ? 'two-col'
+                      : action.layout,
+                notes: 'Заметки докладчика для презентации',
+              },
+            ],
+          });
+          showToast(result.feedbackText);
+          break;
+
+        case 'slides_theme':
+          setOfficeMode('powerpoint');
+          setSection('office');
+          setIncomingSlidesCommands({
+            id: `voice-st-${Date.now()}`,
+            ops: [
+              {
+                type: 'slides_set_theme',
+                themeId: action.themeId as 'executive' | 'midnight' | 'emerald' | 'crimson' | 'paper' | 'blueprint',
+              },
+            ],
+          });
+          showToast(result.feedbackText);
+          break;
+
+        case 'ai_prompt':
+          setAiPanelOpen(true);
+          triggerAiPrompt(officeMode, action.prompt);
+          showToast(`Передано ИИ: «${action.prompt.slice(0, 36)}…»`);
+          break;
+      }
+    },
+    [
+      officeMode,
+      showToast,
+      toggleDarkChrome,
+      executeAiCommandBatch,
+      triggerAiPrompt,
+      handleOpenSuiteAudit,
+    ]
+  );
+
+  // Keep latest live context & executor in refs so Web Speech API session never reads stale closures
+  useEffect(() => {
+    voiceContextRef.current = getLiveVoiceContext();
+    executeVoiceActionRef.current = handleExecuteVoiceAction;
+  }, [getLiveVoiceContext, handleExecuteVoiceAction]);
+
+  const handleToggleVoiceListening = useCallback(() => {
+    if (isVoiceListening) {
+      voiceSessionRef.current?.stop();
+      setIsVoiceListening(false);
+      showToast('Голосовое управление выключено.');
+      return;
+    }
+
+    if (!isSpeechRecognitionSupported()) {
+      setVoiceModalOpen(true);
+      showToast('Открыт центр голосовых команд (ручной режим).');
+      return;
+    }
+
+    if (!voiceSessionRef.current) {
+      voiceSessionRef.current = createSpeechRecognitionSession({
+        onStart: () => setIsVoiceListening(true),
+        onInterim: (text) => setLastVoiceTranscript(text),
+        onFinal: (text) => {
+          setLastVoiceTranscript(text);
+          const res = parseVoiceCommand(text, voiceContextRef.current);
+          executeVoiceActionRef.current(res);
+        },
+        onError: (err) => {
+          setIsVoiceListening(false);
+          showToast(err);
+        },
+        onEnd: () => setIsVoiceListening(false),
+      });
+    }
+
+    voiceSessionRef.current?.start();
+    setIsVoiceListening(true);
+    showToast('Голосовое управление включено. Слушаю команду (Alt+V)...');
+  }, [isVoiceListening, showToast]);
 
   // Silent optional Google auth restoration in background (never blocks UI)
   useEffect(() => {
@@ -789,12 +1577,45 @@ export default function App() {
       },
       {
         id: 'open-ai-copilot',
-        label: 'ИИ Copilot: Gemini Free Tier / Локальный ИИ / Windows AI (Ctrl+Shift+A)',
+        label: 'ИИ Copilot: Команды к документам / Gemini Free / Студия (Ctrl+Shift+A)',
         category: 'ИИ',
         onExecute: () => setAiPanelOpen((v) => !v),
       },
       {
-        id: 'open-template-gallery',
+        id: 'open-pro-toolkit',
+        label: 'Центр Pro-инструментов OmniOffice (20 функций Word / Excel / Slides)',
+        category: 'Инструменты',
+        onExecute: () => setProToolkitOpen(true),
+      },
+      {
+        id: 'open-voice-control',
+        label: 'Голосовое управление OmniOffice (20 фич, диктовка, чтение вслух) [Alt+V]',
+        category: 'Голос',
+        shortcut: 'Alt+V',
+        onExecute: () => setVoiceModalOpen(true),
+      },
+      {
+        id: 'open-doc-library',
+        label: 'Мои документы — библиотека и переключение проектов',
+        category: 'Проекты',
+        shortcut: 'Ctrl+O',
+        onExecute: () => setLibraryOpen(true),
+      },
+      {
+        id: 'open-suite-audit',
+        label: 'Проверка пакета: аудит Word, формул Excel и слайдов PowerPoint',
+        category: 'Качество',
+        onExecute: handleOpenSuiteAudit,
+      },
+      {
+        id: 'toggle-focus-mode',
+        label: focusMode ? 'Выйти из режима фокуса (Zen Mode)' : 'Включить режим фокуса (Zen Mode)',
+        category: 'Вид',
+        shortcut: 'Ctrl+Shift+F',
+        onExecute: () => setFocusMode((v) => !v),
+      },
+      {
+        id: 'open-templates',
         label: 'Галерея готовых шаблонов (Word / Excel / PowerPoint)',
         category: 'Шаблоны',
         onExecute: () => setTemplateGalleryOpen(true),
@@ -850,86 +1671,128 @@ export default function App() {
         onExecute: () => setShortcutsOpen(true),
       },
     ];
-  }, [accessToken, commandPaletteOpen, darkChrome, handleExportWorkspaceBackup, toggleDarkChrome]);
+  }, [
+    accessToken,
+    commandPaletteOpen,
+    darkChrome,
+    focusMode,
+    handleExportWorkspaceBackup,
+    handleOpenSuiteAudit,
+    toggleDarkChrome,
+  ]);
 
   const searchWorkspaceDocuments = useCallback((rawQuery: string): CrossDocSearchHit[] => {
-    const q = rawQuery.trim().toLowerCase();
+    const q = rawQuery.trim();
     if (q.length < 2) return [];
     const hits: CrossDocSearchHit[] = [];
+    const seen = new Set<string>();
 
-    // 1. Word document
-    const wordText = wordRef.current.plainText || '';
-    const wordIdx = wordText.toLowerCase().indexOf(q);
-    if (wordIdx !== -1 || wordRef.current.title.toLowerCase().includes(q)) {
-      const start = Math.max(0, wordIdx - 32);
-      const snippet =
-        wordIdx !== -1
-          ? `…${wordText.slice(start, start + 96).replace(/\s+/g, ' ').trim()}…`
-          : 'Совпадение в названии документа';
-      hits.push({
-        id: 'doc-hit-word',
-        mode: 'word',
+    // 1. MiniSearch full-text + fuzzy index across Word, Excel sheets, and Slides
+    const entries: SearchableDocumentEntry[] = [
+      {
+        id: 'ms-word-doc',
+        module: 'word',
         title: wordRef.current.title || 'Документ Word',
-        snippet,
+        content: wordRef.current.plainText || '',
+      },
+      ...excelRef.current.sheets.map((sheet) => ({
+        id: `ms-excel-${sheet.id}`,
+        module: 'excel' as const,
+        title: `Лист «${sheet.name}» (${excelRef.current.title})`,
+        content: Object.entries(sheet.grid)
+          .map(([cell, val]) => `${cell} ${val}`)
+          .join(' '),
+      })),
+      ...slidesRef.current.slides.map((sl, idx) => ({
+        id: `ms-slide-${sl.id}`,
+        module: 'powerpoint' as const,
+        title: `Слайд ${idx + 1}: ${sl.title}`,
+        content: `${sl.subtitle || ''} ${sl.body || ''} ${sl.notes || ''}`,
+      })),
+    ];
+
+    const miniResults = createGlobalSearchIndex(entries).search(q, 8);
+    for (const hit of miniResults) {
+      const targetMode = hit.module === 'excel' ? 'excel' : hit.module === 'powerpoint' ? 'powerpoint' : 'word';
+      seen.add(hit.id);
+      hits.push({
+        id: hit.id,
+        mode: targetMode,
+        title: hit.title,
+        snippet: hit.snippet || 'Найдено индексом MiniSearch',
         onOpen: () => {
           setSection('office');
-          setOfficeMode('word');
+          setOfficeMode(targetMode);
         },
       });
     }
 
-    // 2. Excel sheets & cells
+    // 2. Direct cell-level Excel coordinate hits (exact value lookup)
+    const lowerQ = q.toLowerCase();
     for (const sheet of excelRef.current.sheets) {
-      let matchedSheet = false;
       for (const [cellRef, rawVal] of Object.entries(sheet.grid)) {
-        if (String(rawVal).toLowerCase().includes(q)) {
-          hits.push({
-            id: `doc-hit-excel-${sheet.id}-${cellRef}`,
-            mode: 'excel',
-            title: `${sheet.name} • ячейка ${cellRef}`,
-            snippet: String(rawVal).slice(0, 96),
-            onOpen: () => {
-              setSection('office');
-              setOfficeMode('excel');
-            },
-          });
-          matchedSheet = true;
-          if (hits.length >= 6) break;
+        if (String(rawVal).toLowerCase().includes(lowerQ)) {
+          const hitId = `doc-hit-excel-${sheet.id}-${cellRef}`;
+          if (!seen.has(hitId)) {
+            seen.add(hitId);
+            hits.push({
+              id: hitId,
+              mode: 'excel',
+              title: `${sheet.name} • ячейка ${cellRef}`,
+              snippet: String(rawVal).slice(0, 96),
+              onOpen: () => {
+                setSection('office');
+                setOfficeMode('excel');
+              },
+            });
+          }
+          if (hits.length >= 10) break;
         }
       }
-      if (!matchedSheet && sheet.name.toLowerCase().includes(q)) {
-        hits.push({
-          id: `doc-hit-excel-sheet-${sheet.id}`,
-          mode: 'excel',
-          title: `Лист «${sheet.name}»`,
-          snippet: `Книга: ${excelRef.current.title}`,
-          onOpen: () => {
-            setSection('office');
-            setOfficeMode('excel');
-          },
-        });
-      }
-      if (hits.length >= 6) break;
+      if (hits.length >= 10) break;
     }
 
-    // 3. PowerPoint slides
-    slidesRef.current.slides.forEach((sl, idx) => {
-      const hay = `${sl.title} ${sl.subtitle} ${sl.body}`.toLowerCase();
-      if (hay.includes(q)) {
-        hits.push({
-          id: `doc-hit-slide-${sl.id}`,
-          mode: 'powerpoint',
-          title: `Слайд ${idx + 1}: ${sl.title}`,
-          snippet: sl.subtitle || sl.body.slice(0, 80).replace(/\n/g, ' · '),
-          onOpen: () => {
-            setSection('office');
-            setOfficeMode('powerpoint');
-          },
+    return hits.slice(0, 8);
+  }, []);
+
+  const getSemanticChunks = useCallback((): SemanticInputChunk[] => {
+    const chunks: SemanticInputChunk[] = [];
+    const wordText = (wordRef.current.plainText || '').trim();
+    if (wordText) {
+      chunks.push({
+        id: 'sem-word-doc',
+        module: 'word',
+        title: wordRef.current.title || 'Документ Word',
+        text: wordText.slice(0, 2400),
+      });
+    }
+    for (const sheet of excelRef.current.sheets) {
+      const sheetText = Object.entries(sheet.grid)
+        .slice(0, 120)
+        .map(([cell, val]) => `${cell}: ${val}`)
+        .join('; ');
+      if (sheetText.trim()) {
+        chunks.push({
+          id: `sem-excel-${sheet.id}`,
+          module: 'excel',
+          title: `Таблица «${sheet.name}» (${excelRef.current.title})`,
+          text: sheetText,
         });
       }
-    });
-
-    return hits.slice(0, 8);
+    }
+    for (let idx = 0; idx < slidesRef.current.slides.length; idx++) {
+      const sl = slidesRef.current.slides[idx];
+      const slideText = `${sl.subtitle || ''}\n${sl.body || ''}\n${sl.notes || ''}`.trim();
+      if (slideText) {
+        chunks.push({
+          id: `sem-slide-${sl.id}`,
+          module: 'powerpoint',
+          title: `Слайд ${idx + 1}: ${sl.title}`,
+          text: slideText.slice(0, 1400),
+        });
+      }
+    }
+    return chunks;
   }, []);
 
   const activeMeta = MODE_META[officeMode];
@@ -952,9 +1815,27 @@ export default function App() {
         }}
       />
 
-      {/* Clean 3-Zone Native Top Bar */}
+      {/* Focus / Zen Mode Floating Exit Control */}
+      {focusMode && (
+        <button
+          type="button"
+          onClick={() => setFocusMode(false)}
+          className="no-print fixed right-4 top-2.5 z-40 inline-flex items-center gap-1.5 rounded-full border border-[#CBD5E1] dark:border-[#334155] bg-white/95 dark:bg-[#1E293B]/95 px-3 py-1 text-xs font-semibold text-[#1E2430] dark:text-[#F1F5F9] shadow-md backdrop-blur-md hover:bg-[#F1F5F9] dark:hover:bg-[#334155]"
+          title="Выйти из режима фокуса (Esc или Ctrl+Shift+F)"
+        >
+          <Minimize2 className="h-3.5 w-3.5 text-[#185ABD] dark:text-[#60A5FA]" aria-hidden="true" />
+          <span>Выйти из фокуса</span>
+          <kbd className="rounded border border-[#CBD5E1] dark:border-[#475569] px-1 font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+            Esc
+          </kbd>
+        </button>
+      )}
+
+      {/* Clean 3-Zone Native Top Bar (Hidden in Focus Mode) */}
       <header
-        className={`no-print sticky top-0 z-30 flex h-11 items-center justify-between gap-4 border-b px-4 transition-colors ${
+        className={`no-print sticky top-0 z-30 h-11 items-center justify-between gap-4 border-b px-4 transition-colors ${
+          focusMode ? 'hidden' : 'flex'
+        } ${
           darkChrome
             ? 'border-[#334155] bg-[#1E293B] text-[#F8FAFC]'
             : 'border-[#D8DDE6] bg-white text-[#1E2430]'
@@ -1031,6 +1912,19 @@ export default function App() {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => setCommandPaletteOpen(true)}
+            aria-label="Поиск по документам и командам"
+            title="Поиск по документам и командам (Ctrl+K)"
+            className={`md:hidden inline-flex h-7 w-7 items-center justify-center rounded border transition-colors ${
+              darkChrome
+                ? 'border-[#475569] bg-[#0F172A] text-[#CBD5E1] hover:bg-[#334155]'
+                : 'border-[#D8DDE6] bg-[#F8FAFC] text-[#475569] hover:bg-[#E2E8F0]'
+            }`}
+          >
+            <Search className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             onClick={toggleDarkChrome}
             aria-label={darkChrome ? 'Светлая тема интерфейса' : 'Тёмная тема интерфейса'}
             title={darkChrome ? 'Переключить на светлую тему MS Office' : 'Переключить на тёмную тему MS Office'}
@@ -1057,18 +1951,18 @@ export default function App() {
       {toastMessage && (
         <div
           role="status"
-          className="no-print border-b border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2 text-xs text-[#1E3A8A]"
+          className="no-print border-b border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2 text-xs text-[#1E3A8A] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#93C5FD]"
         >
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#185ABD]" aria-hidden="true" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#185ABD] dark:text-[#60A5FA]" aria-hidden="true" />
               <span>{toastMessage}</span>
             </div>
             <button
               type="button"
               onClick={() => setToastMessage(null)}
               aria-label="Закрыть уведомление"
-              className="rounded p-1 hover:bg-[#DBEAFE]"
+              className="rounded p-1 hover:bg-[#DBEAFE] dark:hover:bg-[#334155]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -1077,113 +1971,169 @@ export default function App() {
       )}
 
       {/* Main Edge-to-Edge Workspace */}
-      <main className="flex-1 flex flex-col min-h-0">
+      <main className="flex-1 flex flex-col min-h-0 pb-16 md:pb-0">
         {section === 'office' ? (
           <div className="flex flex-1 flex-col min-h-0">
-            {/* Colored MS Office MDI Application Switcher Bar */}
-            <div
-              className={`no-print flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-white transition-colors ${activeMeta.barBg}`}
-            >
-              <div className="flex items-center gap-1 overflow-x-auto">
-                {(
-                  [
-                    { id: 'word', label: 'Word', ext: '.docx', icon: FileText },
-                    { id: 'excel', label: 'Excel', ext: '.xlsx', icon: FileSpreadsheet },
-                    { id: 'powerpoint', label: 'PowerPoint', ext: '.pptx', icon: Presentation },
-                  ] as const
-                ).map(({ id, label, ext, icon: Icon }) => {
-                  const isActive = officeMode === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setOfficeMode(id)}
-                      className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        isActive
-                          ? `bg-white ${MODE_META[id].activeTabText} shadow-xs`
-                          : 'text-white/90 hover:bg-white/15'
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{label}</span>
-                      <span className="hidden sm:inline opacity-70 text-[10px] font-normal">
-                        {ext}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+            {/* Colored MS Office MDI Application Switcher Bar (Hidden in Focus Mode) */}
+            {!focusMode && (
+              <div
+                className={`no-print flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-white transition-colors ${activeMeta.barBg}`}
+              >
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  {(
+                    [
+                      { id: 'word', label: 'Word', ext: '.docx', icon: FileText },
+                      { id: 'excel', label: 'Excel', ext: '.xlsx', icon: FileSpreadsheet },
+                      { id: 'powerpoint', label: 'PowerPoint', ext: '.pptx', icon: Presentation },
+                    ] as const
+                  ).map(({ id, label, ext, icon: Icon }) => {
+                    const isActive = officeMode === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setOfficeMode(id)}
+                        className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                          isActive
+                            ? `bg-white ${MODE_META[id].activeTabText} shadow-xs`
+                            : 'text-white/90 hover:bg-white/15'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{label}</span>
+                        <span className="hidden sm:inline opacity-70 text-[10px] font-normal">
+                          {ext}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-              <div className="flex items-center gap-1.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setAiPanelOpen((v) => !v)}
-                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
-                    aiPanelOpen
-                      ? 'bg-white text-[#185ABD] shadow-xs'
-                      : 'bg-white/20 text-white hover:bg-white/30'
-                  }`}
-                  title="Встроенный ИИ Copilot: Gemini Free Tier, Ollama и Windows AI (Ctrl+Shift+A)"
-                >
-                  <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>ИИ Copilot</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTemplateGalleryOpen(true)}
-                  className="hidden sm:inline-flex items-center gap-1 rounded bg-white/15 px-2 py-1 font-medium text-white hover:bg-white/25 whitespace-nowrap"
-                  title="Открыть галерею готовых шаблонов Word, Excel и PowerPoint"
-                >
-                  <LayoutTemplate className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden xl:inline">Шаблоны</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExportWorkspaceBackup}
-                  className="hidden sm:inline-flex items-center gap-1 rounded bg-white/15 px-2 py-1 font-medium text-white hover:bg-white/25 whitespace-nowrap"
-                  title="Сохранить полную резервную копию всех 3 редакторов (.omnioffice.json)"
-                >
-                  <HardDriveDownload className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden xl:inline">Бэкап</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => backupFileInputRef.current?.click()}
-                  className="hidden sm:inline-flex items-center gap-1 rounded bg-white/15 px-2 py-1 font-medium text-white hover:bg-white/25 whitespace-nowrap"
-                  title="Восстановить Word + Excel + PowerPoint из файла .omnioffice.json"
-                >
-                  <HardDriveUpload className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden xl:inline">Восстановить</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadOmniOfficeZip()}
-                  className="hidden md:inline-flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 font-medium text-white hover:bg-white/25 whitespace-nowrap"
-                  title="Скачать Word + Excel + PowerPoint в одном ZIP-архиве"
-                >
-                  <FileArchive className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Все документы (.zip)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRequestSaveOmniOfficeFolderToDrive}
-                  className="hidden md:inline-flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 font-medium text-white hover:bg-white/25 whitespace-nowrap"
-                  title="Опциональное сохранение в папку Мой диск / OmniOffice"
-                >
-                  <CloudUpload className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{accessToken ? 'В Google Диск' : 'Диск'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShortcutsOpen(true)}
-                  className="hidden sm:inline-flex items-center gap-1 rounded bg-white/15 px-2 py-1 font-medium text-white hover:bg-white/25"
-                  aria-label="Горячие клавиши MS Office"
-                  title="Горячие клавиши (Ctrl+/)"
-                >
-                  <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
+                <div className="flex items-center gap-1.5 text-xs max-w-full overflow-x-auto pb-0.5 sm:pb-0">
+                  <button
+                    type="button"
+                    onClick={() => setAiPanelOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      aiPanelOpen
+                        ? 'bg-white text-[#185ABD] shadow-xs'
+                        : 'bg-white/20 text-white hover:bg-white/30'
+                    }`}
+                    title="Встроенный ИИ Copilot: прямые команды к документу, ИИ-Студия (28), Gemini Free (Ctrl+Shift+A)"
+                  >
+                    <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>ИИ Copilot</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLibraryOpen(true)}
+                    className="inline-flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 font-semibold text-white hover:bg-white/25 whitespace-nowrap shrink-0"
+                    title="Мои документы — библиотека и переключение сохранённых проектов (Ctrl+O)"
+                  >
+                    <FolderKanban className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Документы</span>
+                    {libraryEntries.length > 0 && (
+                      <span className="font-mono text-[10px] opacity-85 tabular-nums">
+                        ({libraryEntries.length})
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenSuiteAudit}
+                    className="inline-flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 font-semibold text-white hover:bg-white/25 whitespace-nowrap shrink-0"
+                    title="Единая проверка пакета: аудит Word, формул Excel и слайдов PowerPoint"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden lg:inline">Проверка</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProToolkitOpen(true)}
+                    className="inline-flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 font-semibold text-white hover:bg-white/25 whitespace-nowrap shrink-0"
+                    title="20 топовых Pro-инструментов: Счёт+НДС, Авто-TOC, Кредит, ABC-анализ, Аудит формул, Линтер слайдов, Снимки"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Pro (20)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceModalOpen(true)}
+                    className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold text-white whitespace-nowrap shrink-0 transition-all ${
+                      isVoiceListening
+                        ? 'bg-[#DC2626] text-white shadow-xs ring-2 ring-white/60'
+                        : 'bg-white/15 hover:bg-white/25'
+                    }`}
+                    title="Голосовое управление (20 команд): навигация, диктовка, чтение вслух, формулы, слайды (Alt+V)"
+                  >
+                    <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Голос (20)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTemplateGalleryOpen(true)}
+                    className="hidden sm:inline-flex items-center gap-1 rounded bg-white/15 px-2 py-1 font-medium text-white hover:bg-white/25 whitespace-nowrap"
+                    title="Открыть галерею готовых шаблонов Word, Excel и PowerPoint"
+                  >
+                    <LayoutTemplate className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden xl:inline">Шаблоны</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportWorkspaceBackup}
+                    className="hidden sm:inline-flex items-center gap-1 rounded bg-white/15 px-2 py-1 font-medium text-white hover:bg-white/25 whitespace-nowrap"
+                    title="Сохранить полную резервную копию всех 3 редакторов (.omnioffice.json)"
+                  >
+                    <HardDriveDownload className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden xl:inline">Бэкап</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => backupFileInputRef.current?.click()}
+                    className="hidden sm:inline-flex items-center gap-1 rounded bg-white/15 px-2 py-1 font-medium text-white hover:bg-white/25 whitespace-nowrap"
+                    title="Восстановить Word + Excel + PowerPoint из файла .omnioffice.json"
+                  >
+                    <HardDriveUpload className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden xl:inline">Восстановить</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadOmniOfficeZip()}
+                    className="hidden md:inline-flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 font-medium text-white hover:bg-white/25 whitespace-nowrap"
+                    title="Скачать Word + Excel + PowerPoint в одном ZIP-архиве"
+                  >
+                    <FileArchive className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden 2xl:inline">Все (.zip)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRequestSaveOmniOfficeFolderToDrive}
+                    className="hidden lg:inline-flex items-center gap-1 rounded bg-white/15 px-2 py-1 font-medium text-white hover:bg-white/25 whitespace-nowrap"
+                    title="Опциональное сохранение в папку Мой диск / OmniOffice"
+                  >
+                    <CloudUpload className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden 2xl:inline">{accessToken ? 'В Google Диск' : 'Диск'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFocusMode(true)}
+                    className="hidden sm:inline-flex items-center gap-1 rounded bg-white/15 px-2 py-1 font-medium text-white hover:bg-white/25"
+                    aria-label="Включить режим фокуса"
+                    title="Режим фокуса / Zen Mode (Ctrl+Shift+F)"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShortcutsOpen(true)}
+                    className="hidden sm:inline-flex items-center gap-1 rounded bg-white/15 px-2 py-1 font-medium text-white hover:bg-white/25"
+                    aria-label="Горячие клавиши MS Office"
+                    title="Горячие клавиши (Ctrl+/)"
+                  >
+                    <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Keep all 3 rich editors mounted so switching tabs is instant and preserves Undo history */}
             <div className={officeMode === 'word' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
@@ -1192,6 +2142,9 @@ export default function App() {
                 onConsumeIncoming={() => setIncomingWord(null)}
                 incomingAppendHtml={incomingWordAppend}
                 onConsumeAppendHtml={() => setIncomingWordAppend(null)}
+                incomingCommands={incomingWordCommands}
+                onConsumeCommands={() => setIncomingWordCommands(null)}
+                onOpenProToolkit={() => setProToolkitOpen(true)}
                 darkChrome={darkChrome}
                 onAskAiAboutSelection={(selectedText) =>
                   triggerAiPrompt(
@@ -1212,6 +2165,9 @@ export default function App() {
                 onConsumeFormula={() => setIncomingExcelFormula(null)}
                 incomingTableRows={incomingExcelTable}
                 onConsumeTableRows={() => setIncomingExcelTable(null)}
+                incomingCommands={incomingExcelCommands}
+                onConsumeCommands={() => setIncomingExcelCommands(null)}
+                onOpenProToolkit={() => setProToolkitOpen(true)}
                 onAskAiAboutCell={(prompt) => triggerAiPrompt('excel', prompt)}
                 onSendTableToWord={handleSendTableToWord}
                 onSendKpiToSlides={handleSendKpiToSlides}
@@ -1246,6 +2202,9 @@ export default function App() {
                 onConsumeIncoming={() => setIncomingSlides(null)}
                 incomingAppendSlide={incomingSlideAppend}
                 onConsumeAppendSlide={() => setIncomingSlideAppend(null)}
+                incomingCommands={incomingSlidesCommands}
+                onConsumeCommands={() => setIncomingSlidesCommands(null)}
+                onOpenProToolkit={() => setProToolkitOpen(true)}
                 onAskAiForDeck={(topic) =>
                   triggerAiPrompt(
                     'powerpoint',
@@ -1295,8 +2254,8 @@ export default function App() {
           }}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
             section === 'office' && officeMode === 'word'
-              ? 'text-[#185ABD] font-semibold'
-              : 'text-[#525C6E]'
+              ? 'text-[#185ABD] dark:text-[#60A5FA] font-semibold'
+              : 'text-[#525C6E] dark:text-[#94A3B8]'
           }`}
         >
           <FileText className="h-4 w-4" aria-hidden="true" />
@@ -1310,8 +2269,8 @@ export default function App() {
           }}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
             section === 'office' && officeMode === 'excel'
-              ? 'text-[#107C41] font-semibold'
-              : 'text-[#525C6E]'
+              ? 'text-[#107C41] dark:text-[#34D399] font-semibold'
+              : 'text-[#525C6E] dark:text-[#94A3B8]'
           }`}
         >
           <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
@@ -1325,8 +2284,8 @@ export default function App() {
           }}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
             section === 'office' && officeMode === 'powerpoint'
-              ? 'text-[#C43E1C] font-semibold'
-              : 'text-[#525C6E]'
+              ? 'text-[#C43E1C] dark:text-[#FB923C] font-semibold'
+              : 'text-[#525C6E] dark:text-[#94A3B8]'
           }`}
         >
           <Presentation className="h-4 w-4" aria-hidden="true" />
@@ -1336,7 +2295,9 @@ export default function App() {
           type="button"
           onClick={() => setSection('files')}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
-            section === 'files' ? 'text-[#185ABD] font-semibold' : 'text-[#525C6E]'
+            section === 'files'
+              ? 'text-[#185ABD] dark:text-[#60A5FA] font-semibold'
+              : 'text-[#525C6E] dark:text-[#94A3B8]'
           }`}
         >
           <FolderOpen className="h-4 w-4" aria-hidden="true" />
@@ -1393,6 +2354,65 @@ export default function App() {
           setOfficeMode('powerpoint');
           setSection('office');
         }}
+        onExecuteCommandOps={executeAiCommandBatch}
+        onUndoLastCommand={undoLastAiCommandBatch}
+        canUndoCommand={canUndoAiCommand}
+        onNotify={showToast}
+      />
+
+      {/* Global Pro Office Toolkit Modal (20 flagship tools) */}
+      <ProToolkitModal
+        open={proToolkitOpen}
+        initialTab={officeMode === 'powerpoint' ? 'slides' : officeMode}
+        darkChrome={darkChrome}
+        onClose={() => setProToolkitOpen(false)}
+        getWordState={() => ({
+          title: wordRef.current.title,
+          html: wordRef.current.html,
+          plainText: wordRef.current.plainText,
+        })}
+        applyWordHtml={(html, title) =>
+          setIncomingWordCommands({
+            id: `pro-w-${Date.now()}`,
+            ops: [{ type: 'word_replace_html', html, ...(title ? { title } : {}) }],
+          })
+        }
+        appendWordHtml={(html) =>
+          setIncomingWordAppend({ id: `pro-wa-${Date.now()}`, html })
+        }
+        getExcelState={() => ({
+          title: excelRef.current.title,
+          sheets: excelRef.current.sheets,
+        })}
+        applyExcelAddSheet={(name, rows) =>
+          setIncomingExcelCommands({
+            id: `pro-ea-${Date.now()}`,
+            ops: [{ type: 'excel_add_sheet', name, rows }],
+          })
+        }
+        applyExcelUpdateActiveGrid={(grid: CellGrid) =>
+          setIncomingExcelCommands({
+            id: `pro-eu-${Date.now()}`,
+            ops: [{ type: 'excel_set_cells', updates: grid }],
+          })
+        }
+        applyFullExcelWorkbook={(title, sheets) =>
+          setIncomingExcel({ id: `pro-ewb-${Date.now()}`, title, sheets })
+        }
+        getSlidesState={() => ({
+          title: slidesRef.current.title,
+          slides: slidesRef.current.slides,
+        })}
+        applySlidesAppend={(slide) =>
+          setIncomingSlideAppend({ id: `pro-sa-${Date.now()}`, slide })
+        }
+        applyFullSlidesDeck={(title, slides) =>
+          setIncomingSlides({ id: `pro-sd-${Date.now()}`, title, slides })
+        }
+        onSwitchModule={(mode) => {
+          setOfficeMode(mode);
+          setSection('office');
+        }}
         onNotify={showToast}
       />
 
@@ -1426,6 +2446,11 @@ export default function App() {
         onClose={() => setCommandPaletteOpen(false)}
         actions={commandActions}
         searchDocuments={searchWorkspaceDocuments}
+        getSemanticChunks={getSemanticChunks}
+        onOpenSemanticModule={(mod) => {
+          setSection('office');
+          setOfficeMode(mod);
+        }}
         onNotify={showToast}
       />
 
@@ -1446,6 +2471,68 @@ export default function App() {
           onCancel={() => setPendingConfirm(null)}
         />
       )}
+
+      {/* Multi-Document Local Library Modal (Ctrl+O) */}
+      <DocumentLibraryModal
+        open={libraryOpen}
+        entries={libraryEntries}
+        activeModule={officeMode}
+        onClose={() => setLibraryOpen(false)}
+        onSaveCurrentActive={handleSaveModuleToLibrary}
+        onSaveAllThree={handleSaveAllThreeToLibrary}
+        onOpenEntry={handleOpenLibraryEntry}
+        onTogglePin={(id) => setLibraryEntries((prev) => togglePinEntry(prev, id))}
+        onDuplicate={(id) => {
+          setLibraryEntries((prev) => duplicateLibraryEntry(prev, id));
+          showToast('Копия документа создана в библиотеке.');
+        }}
+        onDelete={(id) => {
+          setLibraryEntries((prev) => deleteLibraryEntry(prev, id));
+          showToast('Документ удалён из библиотеки.');
+        }}
+      />
+
+      {/* Unified Cross-Suite Document Health Inspector */}
+      <SuiteAuditModal
+        open={auditOpen}
+        report={auditReport}
+        onClose={() => setAuditOpen(false)}
+        onRefresh={runSuiteAuditNow}
+        onJumpToIssue={handleJumpToAuditIssue}
+        onAutoFixIssue={handleAutoFixAuditIssue}
+      />
+
+      {/* Floating Voice Control HUD / Mini Indicator */}
+      <VoiceFloatingHud
+        isListening={isVoiceListening}
+        onToggleListening={handleToggleVoiceListening}
+        onOpenModal={() => setVoiceModalOpen(true)}
+        lastTranscript={lastVoiceTranscript}
+        lastFeedback={lastVoiceResult?.feedbackText}
+        isSpeakingTts={isSpeakingTts}
+        onStopTts={() => {
+          stopSpeaking();
+          setIsSpeakingTts(false);
+        }}
+        isSupported={isSpeechRecognitionSupported()}
+        activeModule={section === 'files' ? 'files' : officeMode}
+        aiPanelOpen={aiPanelOpen}
+      />
+
+      {/* Voice Control Center Modal (20 Voice Features) */}
+      <VoiceControlModal
+        isOpen={voiceModalOpen}
+        onClose={() => setVoiceModalOpen(false)}
+        isListening={isVoiceListening}
+        onToggleListening={handleToggleVoiceListening}
+        onExecuteCommand={handleExecuteVoiceAction}
+        lastTranscript={lastVoiceTranscript}
+        lastResult={lastVoiceResult}
+        activeModule={section === 'files' ? 'files' : officeMode}
+        isDarkMode={darkChrome}
+        voiceContext={getLiveVoiceContext()}
+        commandHistory={voiceHistory}
+      />
     </div>
   );
 }

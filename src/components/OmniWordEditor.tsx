@@ -122,6 +122,12 @@ import {
 } from '../utils/wave6Donors';
 import { WordProModal } from './WordProModal';
 import { applyTypographyFixes } from '../utils/wordProEngine';
+import {
+  applyWordReplaceText,
+  applyWordTextRedlines,
+  sanitizeCommandHtml,
+  type DocumentCommandOp,
+} from '../utils/aiDocumentActions';
 
 export interface WordCommentItem {
   id: string;
@@ -156,6 +162,9 @@ interface OmniWordEditorProps {
   onConsumeIncoming?: () => void;
   incomingAppendHtml?: { id: string; html: string } | null;
   onConsumeAppendHtml?: () => void;
+  incomingCommands?: { id: string; ops: DocumentCommandOp[] } | null;
+  onConsumeCommands?: () => void;
+  onOpenProToolkit?: () => void;
   onAskAiAboutSelection?: (prompt: string) => void;
   darkChrome?: boolean;
   onChangeState: (state: WordDocumentState) => void;
@@ -328,6 +337,9 @@ export function OmniWordEditor({
   onConsumeIncoming,
   incomingAppendHtml,
   onConsumeAppendHtml,
+  incomingCommands,
+  onConsumeCommands,
+  onOpenProToolkit,
   onAskAiAboutSelection,
   darkChrome = false,
   onChangeState,
@@ -606,14 +618,78 @@ export function OmniWordEditor({
     onConsumeIncoming?.();
   }, [incomingDoc, editor, onConsumeIncoming]);
 
-  // Append cross-app HTML block (e.g., table sent from OmniExcel)
+  // Append cross-app HTML block (e.g., table or invoice) at top-level document end
   useEffect(() => {
     if (!incomingAppendHtml || !editor) return;
-    editor.chain().focus('end').insertContent(incomingAppendHtml.html).run();
+    const clean = sanitizeCommandHtml(incomingAppendHtml.html);
+    editor.commands.setContent(`${editor.getHTML()}${clean}`);
     extractHeadingsFromEditor(editor);
     setPlainTextSnapshot(editor.getText());
     onConsumeAppendHtml?.();
   }, [incomingAppendHtml, editor, onConsumeAppendHtml]);
+
+  // Execute batch AI direct document commands
+  useEffect(() => {
+    if (!incomingCommands || incomingCommands.ops.length === 0 || !editor) return;
+    let html = editor.getHTML();
+    let changed = false;
+
+    for (const op of incomingCommands.ops) {
+      if (op.type === 'word_replace_text') {
+        const res = applyWordReplaceText(html, op.find, op.replace, {
+          replaceAll: op.replaceAll,
+          caseSensitive: op.caseSensitive,
+        });
+        if (res.count > 0) {
+          html = res.html;
+          changed = true;
+        }
+      } else if (op.type === 'word_apply_redlines') {
+        const res = applyWordTextRedlines(html, op.edits);
+        if (res.appliedCount > 0) {
+          html = res.html;
+          changed = true;
+        }
+      } else if (op.type === 'word_replace_html') {
+        html = sanitizeCommandHtml(op.html);
+        if (op.title) {
+          setTitle(op.title.endsWith('.docx') ? op.title : `${op.title}.docx`);
+        }
+        changed = true;
+      } else if (op.type === 'word_append_html') {
+        html = `${html}\n${sanitizeCommandHtml(op.html)}`;
+        changed = true;
+      } else if (op.type === 'word_set_header_footer') {
+        if (op.headerText !== undefined) setHeaderText(op.headerText);
+        if (op.footerText !== undefined) setFooterText(op.footerText);
+        if (op.watermarkText !== undefined) setWatermarkText(op.watermarkText);
+      } else if (op.type === 'word_format') {
+        const chain = editor.chain().focus();
+        if (op.format === 'bold') chain.toggleBold().run();
+        else if (op.format === 'italic') chain.toggleItalic().run();
+        else if (op.format === 'underline') chain.toggleUnderline().run();
+        else if (op.format === 'h1') chain.toggleHeading({ level: 1 }).run();
+        else if (op.format === 'h2') chain.toggleHeading({ level: 2 }).run();
+        else if (op.format === 'bulletList') chain.toggleBulletList().run();
+        else if (op.format === 'orderedList') chain.toggleOrderedList().run();
+        else if (op.format === 'blockquote') chain.toggleBlockquote().run();
+        else if (op.format === 'clear') chain.unsetAllMarks().clearNodes().run();
+        html = editor.getHTML();
+      } else if (op.type === 'word_command') {
+        if (op.action === 'select_all') editor.chain().focus().selectAll().run();
+        else if (op.action === 'undo') editor.chain().focus().undo().run();
+        else if (op.action === 'redo') editor.chain().focus().redo().run();
+        html = editor.getHTML();
+      }
+    }
+
+    if (changed) {
+      editor.commands.setContent(html);
+    }
+    extractHeadingsFromEditor(editor);
+    setPlainTextSnapshot(editor.getText());
+    onConsumeCommands?.();
+  }, [incomingCommands, editor, onConsumeCommands]);
 
   const handleSaveSnapshot = (label?: string) => {
     if (!editor) return;
@@ -971,7 +1047,7 @@ export function OmniWordEditor({
   if (!editor) return null;
 
   return (
-    <div className="flex flex-1 flex-col bg-[#F3F4F6]">
+    <div className="omni-dark-surface flex flex-1 flex-col bg-[#F3F4F6] dark:bg-[#0F172A]">
       <input
         ref={fileInputRef}
         type="file"

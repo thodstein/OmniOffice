@@ -39,6 +39,7 @@ import {
   Plus,
   Presentation,
   Redo2,
+  ScanText,
   Search,
   Sigma,
   Sparkles,
@@ -103,6 +104,9 @@ import {
 import { ExcelSqlQueryModal } from './ExcelSqlQueryModal';
 import { ExcelPivotModal } from './ExcelPivotModal';
 import { ExcelVirtual100kModal } from './ExcelVirtual100kModal';
+import { recognizeImageOfflineOcr } from '../utils/offlineOcrDonor';
+import { parseReceiptOrStatementToRows } from '../utils/receiptParser';
+import type { DocumentCommandOp } from '../utils/aiDocumentActions';
 
 export interface CellStyle {
   bold?: boolean;
@@ -120,6 +124,8 @@ export interface ExcelWorkbookState {
   sheets: ExcelSheetData[];
   csv: string;
   stylesBySheet?: Record<string, Record<string, CellStyle>>;
+  selectedCell?: string;
+  selectedCellValue?: string;
 }
 
 interface OmniExcelEditorProps {
@@ -136,6 +142,9 @@ interface OmniExcelEditorProps {
   onConsumeFormula?: () => void;
   incomingTableRows?: { id: string; rows: string[][]; sheetName?: string } | null;
   onConsumeTableRows?: () => void;
+  incomingCommands?: { id: string; ops: DocumentCommandOp[] } | null;
+  onConsumeCommands?: () => void;
+  onOpenProToolkit?: () => void;
   onAskAiAboutCell?: (prompt: string) => void;
   onSendTableToWord?: (htmlTable: string) => void;
   onSendKpiToSlides?: (slide: SlideDocumentItem) => void;
@@ -307,6 +316,9 @@ export function OmniExcelEditor({
   onConsumeFormula,
   incomingTableRows,
   onConsumeTableRows,
+  incomingCommands,
+  onConsumeCommands,
+  onOpenProToolkit,
   onAskAiAboutCell,
   onSendTableToWord,
   onSendKpiToSlides,
@@ -429,12 +441,15 @@ export function OmniExcelEditor({
   const [showMacrosBar, setShowMacrosBar] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const receiptInputRef = useRef<HTMLInputElement | null>(null);
+  const [isScanningReceipt, setIsScanningReceipt] = useState(false);
 
   const activeSheet = useMemo(
     () => sheets.find((s) => s.id === activeSheetId) || sheets[0],
     [sheets, activeSheetId]
   );
   const grid = activeSheet.grid;
+  const gridEvalMemo = useMemo(() => new Map<string, string>(), [grid, namedRanges]);
   const sheetStyles = stylesBySheet[activeSheet.id] || {};
   const activeStyle = sheetStyles[selectedCell] || {};
   const isActiveSheetProtected = Boolean(protectedSheets[activeSheet.id]);
@@ -446,6 +461,8 @@ export function OmniExcelEditor({
       sheets,
       csv: gridToCsv(grid, rows, cols),
       stylesBySheet,
+      selectedCell,
+      selectedCellValue: evaluateCellValue(selectedCell, grid, new Set(), namedRanges, gridEvalMemo),
     });
     try {
       localStorage.setItem(
@@ -455,7 +472,7 @@ export function OmniExcelEditor({
     } catch {
       // ignore storage quota
     }
-  }, [title, sheets, grid, rows, cols, stylesBySheet, colWidths, protectedSheets]);
+  }, [title, sheets, grid, rows, cols, stylesBySheet, colWidths, protectedSheets, selectedCell, namedRanges, gridEvalMemo, onChangeState]);
 
   // Apply incoming workbook
   useEffect(() => {
@@ -501,6 +518,172 @@ export function OmniExcelEditor({
     setActiveSheetId(newSheetId);
     onConsumeTableRows?.();
   }, [incomingTableRows, onConsumeTableRows]);
+
+  // Execute batch AI & Voice direct spreadsheet commands
+  useEffect(() => {
+    if (!incomingCommands || incomingCommands.ops.length === 0) return;
+    let nextActiveId = activeSheet.id;
+    let nextSelectedCell = selectedCell;
+    let nextSheets = sheets.map((s) => ({ ...s, grid: { ...s.grid } }));
+    let sheetsMutated = false;
+    let maxNeededRows = rows;
+
+    for (const op of incomingCommands.ops) {
+      if (op.type === 'excel_set_cells') {
+        const targetIdx = op.sheetName
+          ? nextSheets.findIndex((s) => s.name.toLowerCase() === op.sheetName!.toLowerCase())
+          : nextSheets.findIndex((s) => s.id === nextActiveId);
+        const idx = targetIdx >= 0 ? targetIdx : 0;
+        if (nextSheets[idx]) {
+          nextSheets[idx] = {
+            ...nextSheets[idx],
+            grid: { ...nextSheets[idx].grid, ...op.updates },
+          };
+          sheetsMutated = true;
+        }
+      } else if (op.type === 'excel_set_active_cell') {
+        const idx = nextSheets.findIndex((s) => s.id === nextActiveId);
+        const targetIdx = idx >= 0 ? idx : 0;
+        const targetRef = (op.cell || nextSelectedCell || 'B2').toUpperCase();
+        if (nextSheets[targetIdx]) {
+          nextSheets[targetIdx] = {
+            ...nextSheets[targetIdx],
+            grid: { ...nextSheets[targetIdx].grid, [targetRef]: op.value },
+          };
+          nextSelectedCell = targetRef;
+          sheetsMutated = true;
+        }
+      } else if (op.type === 'excel_select_cell') {
+        const cmd = op.cell.toUpperCase();
+        const curParsed = parseCellRef(nextSelectedCell) || { col: 0, row: 1 };
+        if (cmd === 'UP') {
+          nextSelectedCell = `${colIndexToLetter(curParsed.col)}${Math.max(1, curParsed.row - 1)}`;
+        } else if (cmd === 'DOWN') {
+          nextSelectedCell = `${colIndexToLetter(curParsed.col)}${Math.min(rows, curParsed.row + 1)}`;
+        } else if (cmd === 'LEFT') {
+          nextSelectedCell = `${colIndexToLetter(Math.max(0, curParsed.col - 1))}${curParsed.row}`;
+        } else if (cmd === 'RIGHT') {
+          nextSelectedCell = `${colIndexToLetter(Math.min(cols - 1, curParsed.col + 1))}${curParsed.row}`;
+        } else {
+          const parsed = parseCellRef(cmd);
+          if (parsed) {
+            if (parsed.row > maxNeededRows) maxNeededRows = Math.min(200, parsed.row + 2);
+            nextSelectedCell = cmd;
+          }
+        }
+      } else if (op.type === 'excel_select_sheet') {
+        const q = op.sheetName.trim().toLowerCase();
+        const exact = nextSheets.find((s) => s.name.toLowerCase() === q);
+        const partial = exact || nextSheets.find((s) => s.name.toLowerCase().includes(q));
+        if (partial) {
+          nextActiveId = partial.id;
+        }
+      } else if (op.type === 'excel_delete_sheet') {
+        if (nextSheets.length > 1) {
+          const q = op.sheetName?.trim().toLowerCase();
+          const target = q
+            ? nextSheets.find((s) => s.name.toLowerCase() === q || s.name.toLowerCase().includes(q))
+            : nextSheets.find((s) => s.id === nextActiveId);
+          if (target) {
+            nextSheets = nextSheets.filter((s) => s.id !== target.id);
+            if (nextActiveId === target.id && nextSheets[0]) {
+              nextActiveId = nextSheets[0].id;
+            }
+            sheetsMutated = true;
+          }
+        }
+      } else if (op.type === 'excel_open_chart') {
+        setShowChart(true);
+        setChartType(op.chartType === 'pie' ? 'donut' : op.chartType);
+        setProChartKind(op.chartType === 'pie' ? 'doughnut' : op.chartType);
+      } else if (op.type === 'excel_rename_sheet') {
+        const targetIdx = op.targetSheetName
+          ? nextSheets.findIndex((s) => s.name.toLowerCase() === op.targetSheetName!.toLowerCase())
+          : nextSheets.findIndex((s) => s.id === nextActiveId);
+        const idx = targetIdx >= 0 ? targetIdx : 0;
+        if (nextSheets[idx]) {
+          nextSheets[idx] = { ...nextSheets[idx], name: op.name };
+          sheetsMutated = true;
+        }
+      } else if (op.type === 'excel_add_sheet') {
+        const newGrid: CellGrid = {};
+        op.rows.forEach((rowCells, rIdx) => {
+          rowCells.forEach((val, cIdx) => {
+            if (val !== '') {
+              newGrid[`${colIndexToLetter(cIdx)}${rIdx + 1}`] = val;
+            }
+          });
+        });
+        const newId = `ai-sheet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        nextSheets = [...nextSheets, { id: newId, name: op.name, grid: newGrid }];
+        nextActiveId = newId;
+        sheetsMutated = true;
+        if (op.rows.length > maxNeededRows) {
+          maxNeededRows = Math.min(200, op.rows.length + 2);
+        }
+      } else if (op.type === 'excel_sort_active') {
+        const idx = nextSheets.findIndex((s) => s.id === nextActiveId);
+        const target = nextSheets[idx >= 0 ? idx : 0];
+        if (target) {
+          const rowNums = new Set<number>();
+          for (const ref of Object.keys(target.grid)) {
+            const p = parseCellRef(ref);
+            if (p && p.row >= 2) rowNums.add(p.row);
+          }
+          const sortedRows = Array.from(rowNums)
+            .sort((a, b) => a - b)
+            .map((r) => {
+              const rowCells: Record<number, string> = {};
+              for (let c = 0; c < 18; c += 1) {
+                const val = target.grid[`${colIndexToLetter(c)}${r}`];
+                if (val !== undefined) rowCells[c] = val;
+              }
+              return rowCells;
+            })
+            .sort((ra, rb) => {
+              const va = ra[op.colIndex] ?? '';
+              const vb = rb[op.colIndex] ?? '';
+              const na = Number(va.replace(/[\s₽$€%]/g, '').replace(',', '.'));
+              const nb = Number(vb.replace(/[\s₽$€%]/g, '').replace(',', '.'));
+              const cmp =
+                Number.isFinite(na) && Number.isFinite(nb) && va !== '' && vb !== ''
+                  ? na - nb
+                  : va.localeCompare(vb, 'ru');
+              return op.direction === 'desc' ? -cmp : cmp;
+            });
+          const rebuilt: CellGrid = {};
+          for (const [ref, val] of Object.entries(target.grid)) {
+            const p = parseCellRef(ref);
+            if (p && p.row === 1) rebuilt[ref] = val;
+          }
+          sortedRows.forEach((rowCells, i) => {
+            const r = i + 2;
+            for (const [cStr, val] of Object.entries(rowCells)) {
+              rebuilt[`${colIndexToLetter(Number(cStr))}${r}`] = val;
+            }
+          });
+          nextSheets[idx >= 0 ? idx : 0] = { ...target, grid: rebuilt };
+          sheetsMutated = true;
+        }
+      }
+    }
+
+    if (sheetsMutated) {
+      setUndoStack((u) => [...u.slice(-19), sheets]);
+      setSheets(nextSheets);
+    }
+    if (maxNeededRows > rows) {
+      setRows(maxNeededRows);
+    }
+    if (nextActiveId !== activeSheet.id) {
+      setActiveSheetId(nextActiveId);
+    }
+    if (nextSelectedCell !== selectedCell) {
+      setSelectedCell(nextSelectedCell);
+      setRangeAnchor(null);
+    }
+    onConsumeCommands?.();
+  }, [incomingCommands, sheets, rows, cols, activeSheet.id, selectedCell, onConsumeCommands]);
 
   const collectActiveSheetRecords = (): Array<Record<string, string>> => {
     const headers: string[] = [];
@@ -1568,12 +1751,51 @@ export function OmniExcelEditor({
   }, [filterQuery, rows, cols, grid]);
 
   return (
-    <div className="flex flex-1 flex-col bg-[#F3F4F6]">
+    <div className="omni-dark-surface flex flex-1 flex-col bg-[#F3F4F6] dark:bg-[#0F172A]">
       <input
         ref={fileInputRef}
         type="file"
         accept=".xlsx,.xls,.ods,.csv,.tsv,.json,.yaml,.yml,.xml"
         onChange={(e) => void handleImportWorkbook(e)}
+        className="hidden"
+      />
+      <input
+        ref={receiptInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/bmp,.txt,.log"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (!f) return;
+          void (async () => {
+            setIsScanningReceipt(true);
+            try {
+              const rawText = /\.(txt|log)$/i.test(f.name)
+                ? await f.text()
+                : (await recognizeImageOfflineOcr(f, 'rus+eng')).text;
+              const parsed = parseReceiptOrStatementToRows(rawText);
+              if (parsed.entries.length === 0) {
+                onNotify('Не удалось выделить строки с суммами в чеке/выписке. Проверьте чёткость текста.');
+                return;
+              }
+              const newId = `ocr-rcpt-${Date.now()}`;
+              setSheets((prev) => [
+                ...prev,
+                {
+                  id: newId,
+                  name: `Чек_${sheets.length + 1}`,
+                  grid: parsed.grid,
+                },
+              ]);
+              setActiveSheetId(newId);
+              onNotify(`Офлайн OCR выделил ${parsed.entries.length} позиций с категориями на новый лист.`);
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : 'Ошибка офлайн-распознавания чека.');
+            } finally {
+              setIsScanningReceipt(false);
+            }
+          })();
+        }}
         className="hidden"
       />
 
@@ -2205,10 +2427,20 @@ export function OmniExcelEditor({
               type="button"
               onClick={() => setShowVirtual100kModal(true)}
               className="inline-flex items-center gap-1 rounded border border-[#464775]/40 bg-[#F5F3FF] px-2.5 py-1.5 font-semibold text-[#464775] hover:bg-[#EDE9FE]"
-              title="Виртуальная таблица на 100 000 строк (60 fps)"
+              title="Виртуальная таблица на 100 000 строк (Web Worker, 60 fps)"
             >
               <Zap className="h-3.5 w-3.5" />
               <span>Excel 100K</span>
+            </button>
+            <button
+              type="button"
+              disabled={isScanningReceipt}
+              onClick={() => receiptInputRef.current?.click()}
+              className="inline-flex items-center gap-1 rounded border border-[#107C41]/40 bg-[#F0FDF4] px-2.5 py-1.5 font-semibold text-[#107C41] hover:bg-[#DCFCE7] disabled:opacity-60"
+              title="Офлайн OCR фото чека или текстовой выписки (Tesseract) → таблица Excel с категориями"
+            >
+              <ScanText className="h-3.5 w-3.5" />
+              <span>{isScanningReceipt ? 'OCR чека...' : 'OCR чека → Лист'}</span>
             </button>
             <button
               type="button"
@@ -2778,15 +3010,15 @@ export function OmniExcelEditor({
       )}
 
       {/* Formula Bar with Interactive fx Library Button & Live 450+ EN/RU Autocomplete (HyperFormula) */}
-      <div className="relative flex items-center gap-2 border-b border-[#D8DDE6] bg-[#F8FAFC] px-3 py-1.5 text-xs">
-        <span className="w-16 shrink-0 rounded border border-[#CBD5E1] bg-white px-2 py-1 text-center font-mono text-xs font-semibold text-[#107C41]">
+      <div className="relative flex items-center gap-2 border-b border-[#D8DDE6] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] px-3 py-1.5 text-xs">
+        <span className="w-16 shrink-0 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F172A] px-2 py-1 text-center font-mono text-xs font-semibold text-[#107C41] dark:text-[#34D399]">
           {rangeAnchor && rangeAnchor !== selectedCell ? `${rangeAnchor}:${selectedCell}` : selectedCell}
         </span>
         <button
           type="button"
           onClick={() => setShowFormulaLibrary(true)}
           title={`Открыть полный каталог формул (${MERGED_EXCEL_FUNCTION_CATALOG.length} функций, HyperFormula + EN/RU)`}
-          className="rounded border border-[#CBD5E1] bg-white px-2 py-1 font-mono italic font-bold text-[#107C41] hover:bg-[#ECFDF5]"
+          className="rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F172A] px-2 py-1 font-mono italic font-bold text-[#107C41] dark:text-[#34D399] hover:bg-[#ECFDF5] dark:hover:bg-[#334155]"
         >
           fx
         </button>
@@ -2797,10 +3029,10 @@ export function OmniExcelEditor({
             onChange={(e) => handleCellChange(selectedCell, e.target.value)}
             placeholder="Значение или формула EN/RU (=SUM, =СУММ, =ВПР, =XLOOKUP, =ПЛТ, =IRR, =CONVERT...)"
             aria-label="Строка формул Excel"
-            className="w-full rounded border border-[#CBD5E1] bg-white px-2.5 py-1 font-mono text-xs text-[#1E2430] focus:border-[#107C41] focus:outline-none"
+            className="w-full rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F172A] px-2.5 py-1 font-mono text-xs text-[#1E2430] dark:text-[#F1F5F9] placeholder:text-[#94A3B8] focus:border-[#107C41] dark:focus:border-[#10B981] focus:outline-none"
           />
           {autocompleteSuggestions.length > 0 && (
-            <div className="absolute left-0 top-full z-30 mt-1 w-full max-w-md rounded-md border border-[#CBD5E1] bg-white shadow-lg">
+            <div className="absolute left-0 top-full z-30 mt-1 w-full max-w-md rounded-md border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1E293B] shadow-lg">
               {autocompleteSuggestions.map((fn) => (
                 <button
                   key={fn.name}
@@ -2809,10 +3041,10 @@ export function OmniExcelEditor({
                     e.preventDefault();
                     handleCellChange(selectedCell, fn.example);
                   }}
-                  className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-xs hover:bg-[#ECFDF5]"
+                  className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-xs hover:bg-[#ECFDF5] dark:hover:bg-[#334155]"
                 >
-                  <span className="font-mono font-semibold text-[#107C41]">{fn.signature}</span>
-                  <span className="truncate text-[11px] text-[#525C6E]">{fn.description}</span>
+                  <span className="font-mono font-semibold text-[#107C41] dark:text-[#34D399]">{fn.signature}</span>
+                  <span className="truncate text-[11px] text-[#525C6E] dark:text-[#CBD5E1]">{fn.description}</span>
                 </button>
               ))}
             </div>
@@ -2827,7 +3059,7 @@ export function OmniExcelEditor({
               )
             }
             title="Объяснить или проверить формулу через ИИ Copilot"
-            className="inline-flex items-center gap-1 rounded border border-[#107C41]/40 bg-[#ECFDF5] px-2 py-1 text-[11px] font-semibold text-[#107C41] hover:bg-[#D1FAE5] shrink-0"
+            className="inline-flex items-center gap-1 rounded border border-[#107C41]/40 bg-[#ECFDF5] dark:bg-[#064E3B]/50 px-2 py-1 text-[11px] font-semibold text-[#107C41] dark:text-[#34D399] hover:bg-[#D1FAE5] dark:hover:bg-[#064E3B] shrink-0"
           >
             <Sparkles className="h-3 w-3" />
             <span className="hidden sm:inline">ИИ-разбор</span>
@@ -2839,7 +3071,9 @@ export function OmniExcelEditor({
           title="Подсветка влияющих ячеек формулы"
           aria-pressed={highlightPrecedents}
           className={`rounded px-2 py-1 text-[11px] font-medium shrink-0 ${
-            highlightPrecedents ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#64748B] hover:bg-[#E2E5EC]'
+            highlightPrecedents
+              ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/50 text-[#185ABD] dark:text-[#93C5FD]'
+              : 'text-[#64748B] dark:text-[#94A3B8] hover:bg-[#E2E5EC] dark:hover:bg-[#334155]'
           }`}
         >
           Связи
@@ -2849,7 +3083,7 @@ export function OmniExcelEditor({
           onClick={() => handleCellChange(selectedCell, '')}
           title="Очистить ячейку"
           aria-label="Очистить ячейку"
-          className="rounded p-1.5 text-[#64748B] hover:bg-[#E2E5EC]"
+          className="rounded p-1.5 text-[#64748B] dark:text-[#94A3B8] hover:bg-[#E2E5EC] dark:hover:bg-[#334155]"
         >
           <Eraser className="h-3.5 w-3.5" />
         </button>
@@ -2857,21 +3091,21 @@ export function OmniExcelEditor({
 
       {/* Main Full-Bleed Spreadsheet Grid with Resizable Columns, Data Bars & Formula View */}
       <div
-        className={`flex-1 overflow-auto bg-white pb-16 md:pb-0 ${
+        className={`flex-1 overflow-auto bg-white dark:bg-[#0F172A] pb-16 md:pb-0 ${
           showChart ? 'max-h-[340px]' : ''
         }`}
       >
         <table className="border-collapse text-xs" style={{ minWidth: '100%' }}>
           <thead>
-            <tr className={`bg-[#F1F5F9] text-[#525C6E] ${freezeHeader ? 'sticky top-0 z-20' : ''}`}>
-              <th className="w-10 border border-[#CBD5E1] bg-[#E8ECF2] py-1.5 text-center font-mono text-[11px]">
+            <tr className={`bg-[#F1F5F9] dark:bg-[#1E293B] text-[#525C6E] dark:text-[#CBD5E1] ${freezeHeader ? 'sticky top-0 z-20' : ''}`}>
+              <th className="w-10 border border-[#CBD5E1] dark:border-[#334155] bg-[#E8ECF2] dark:bg-[#0F172A] py-1.5 text-center font-mono text-[11px]">
                 #
               </th>
               {Array.from({ length: cols }).map((_, c) => (
                 <th
                   key={c}
                   style={{ width: colWidths[c] ? `${colWidths[c]}px` : undefined, minWidth: colWidths[c] || 125 }}
-                  className="relative border border-[#CBD5E1] py-1.5 text-center font-mono text-[11px] font-semibold select-none"
+                  className="relative border border-[#CBD5E1] dark:border-[#334155] py-1.5 text-center font-mono text-[11px] font-semibold select-none"
                 >
                   {colIndexToLetter(c)}
                   <span
@@ -2886,7 +3120,7 @@ export function OmniExcelEditor({
                 </th>
               ))}
               {showSparklines && (
-                <th className="w-24 min-w-[96px] border border-[#CBD5E1] bg-[#ECFDF5] py-1.5 text-center font-mono text-[11px] font-semibold text-[#107C41] select-none">
+                <th className="w-24 min-w-[96px] border border-[#CBD5E1] dark:border-[#334155] bg-[#ECFDF5] dark:bg-[#064E3B]/40 py-1.5 text-center font-mono text-[11px] font-semibold text-[#107C41] dark:text-[#34D399] select-none">
                   Тренд
                 </th>
               )}
@@ -2894,8 +3128,8 @@ export function OmniExcelEditor({
           </thead>
           <tbody>
             {visibleRowIndices.map((r) => (
-              <tr key={r} className={r === 1 && freezeHeader ? 'sticky top-[29px] z-10 bg-[#F8FAFC]' : ''}>
-                <td className="border border-[#CBD5E1] bg-[#F8FAFC] py-1 text-center font-mono text-[11px] text-[#64748B] select-none">
+              <tr key={r} className={r === 1 && freezeHeader ? 'sticky top-[29px] z-10 bg-[#F8FAFC] dark:bg-[#1E293B]' : ''}>
+                <td className="border border-[#CBD5E1] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] py-1 text-center font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8] select-none">
                   {r}
                 </td>
                 {Array.from({ length: cols }).map((_, c) => {
@@ -2905,7 +3139,7 @@ export function OmniExcelEditor({
                   const isSelected = selectedCell === ref;
                   const isInRange = selectedRangeSet.has(ref);
                   const raw = grid[ref] ?? '';
-                  const computed = evaluateCellValue(ref, grid, new Set(), namedRanges);
+                  const computed = evaluateCellValue(ref, grid, new Set(), namedRanges, gridEvalMemo);
                   const style = sheetStyles[ref] || {};
                   const displayVal =
                     isSelected || (showFormulasMode && raw.startsWith('='))
@@ -2949,15 +3183,20 @@ export function OmniExcelEditor({
                   const isPrecedent = precedentSet.has(ref) && !isSelected;
                   const cellNote = cellNotes[`${activeSheet.id}:${ref}`];
 
+                  const hasLightFill = Boolean(condBg || (isInRange && !isSelected));
+                  const defaultInkClass = hasLightFill
+                    ? 'text-[#1E2430]'
+                    : 'text-[#1E2430] dark:text-[#F1F5F9]';
+
                   const borderClass =
                     style.border === 'all'
-                      ? 'border border-[#334155]'
+                      ? 'border border-[#334155] dark:border-[#64748B]'
                       : style.border === 'outer'
-                        ? 'border-2 border-[#0F172A]'
+                        ? 'border-2 border-[#0F172A] dark:border-[#94A3B8]'
                         : style.border === 'bottom-double'
-                          ? `${showGridlines ? 'border border-[#E2E5EC]' : 'border border-transparent'} border-b-[3px] border-b-double border-b-[#0F172A]`
+                          ? `${showGridlines ? 'border border-[#E2E5EC] dark:border-[#1E293B]' : 'border border-transparent'} border-b-[3px] border-b-double border-b-[#0F172A] dark:border-b-[#94A3B8]`
                           : showGridlines
-                            ? 'border border-[#E2E5EC]'
+                            ? 'border border-[#E2E5EC] dark:border-[#1E293B]'
                             : 'border border-transparent';
 
                   return (
@@ -2988,9 +3227,9 @@ export function OmniExcelEditor({
                       }}
                       style={{ backgroundColor: isInRange && !isSelected ? '#EFF6FF' : condBg }}
                       className={`relative p-0 transition-colors ${borderClass} ${
-                        isSelected ? 'ring-2 ring-inset ring-[#107C41] bg-white z-20' : ''
-                      } ${isPrecedent ? 'ring-1 ring-inset ring-[#2563EB] bg-[#EFF6FF]/60' : ''} ${
-                        freezeFirstCol && c === 0 ? 'sticky left-0 z-10 bg-white shadow-[1px_0_0_#CBD5E1]' : ''
+                        isSelected ? 'ring-2 ring-inset ring-[#107C41] dark:ring-[#10B981] bg-white dark:bg-[#1E293B] z-20' : ''
+                      } ${isPrecedent ? 'ring-1 ring-inset ring-[#2563EB] bg-[#EFF6FF]/60 dark:bg-[#1E3A8A]/40' : ''} ${
+                        freezeFirstCol && c === 0 ? 'sticky left-0 z-10 bg-white dark:bg-[#0F172A] shadow-[1px_0_0_#CBD5E1] dark:shadow-[1px_0_0_#334155]' : ''
                       }`}
                     >
                       {cellNote && (
@@ -3017,7 +3256,7 @@ export function OmniExcelEditor({
                               value={valOpts.includes(raw) ? raw : ''}
                               onChange={(e) => handleCellChange(ref, e.target.value)}
                               aria-label={`Список значений для ${ref}`}
-                              className="relative z-10 w-full bg-white px-1.5 py-1.5 text-xs font-medium text-[#1E2430] focus:outline-none"
+                              className="relative z-10 w-full bg-white dark:bg-[#1E293B] px-1.5 py-1.5 text-xs font-medium text-[#1E2430] dark:text-[#F1F5F9] focus:outline-none"
                             >
                               {!valOpts.includes(raw) && <option value="">{raw || 'Выберите...'}</option>}
                               {valOpts.map((opt) => (
@@ -3033,12 +3272,12 @@ export function OmniExcelEditor({
                             <div
                               onClick={() => setSelectedCell(ref)}
                               style={{
-                                color: computed.startsWith('#') ? '#B91C1C' : style.color,
+                                color: computed.startsWith('#') ? '#DC2626' : style.color,
                                 fontWeight: style.bold ? 700 : undefined,
                                 fontStyle: style.italic ? 'italic' : undefined,
                                 textAlign: style.align || (isNumeric && !showFormulasMode ? 'right' : 'left'),
                               }}
-                              className="relative z-10 whitespace-pre-wrap break-words px-2 py-1.5 text-xs leading-snug tabular-nums"
+                              className={`relative z-10 whitespace-pre-wrap break-words px-2 py-1.5 text-xs leading-snug tabular-nums ${defaultInkClass}`}
                             >
                               {displayVal}
                             </div>
@@ -3054,14 +3293,14 @@ export function OmniExcelEditor({
                             onPaste={(e) => handlePasteTsv(e, r, c)}
                             aria-label={`Ячейка ${ref}`}
                             style={{
-                              color: computed.startsWith('#') ? '#B91C1C' : style.color,
+                              color: computed.startsWith('#') ? '#DC2626' : style.color,
                               fontWeight: style.bold ? 700 : undefined,
                               fontStyle: style.italic ? 'italic' : undefined,
                               textAlign: style.align || (isNumeric && !isSelected && !showFormulasMode ? 'right' : 'left'),
                             }}
-                            className={`relative z-10 w-full bg-transparent px-2 py-1.5 text-xs focus:outline-none tabular-nums ${
+                            className={`relative z-10 w-full bg-transparent px-2 py-1.5 text-xs focus:outline-none tabular-nums ${defaultInkClass} ${
                               raw.startsWith('=') && !isSelected ? 'font-medium' : ''
-                            } ${showFormulasMode && raw.startsWith('=') ? 'font-mono text-[#185ABD]' : ''}`}
+                            } ${showFormulasMode && raw.startsWith('=') ? 'font-mono text-[#185ABD] dark:text-[#60A5FA]' : ''}`}
                           />
                         );
                       })()}
@@ -3164,7 +3403,7 @@ export function OmniExcelEditor({
       )}
 
       {/* Multi-Sheet Bottom Bar */}
-      <div className="no-print flex items-center gap-1 border-t border-[#D8DDE6] bg-[#F1F5F9] px-2 py-1 text-xs overflow-x-auto">
+      <div className="no-print flex items-center gap-1 border-t border-[#D8DDE6] dark:border-[#334155] bg-[#F1F5F9] dark:bg-[#1E293B] px-2 py-1 text-xs overflow-x-auto">
         {sheets.map((sh) => {
           const active = sh.id === activeSheet.id;
           const isRenaming = renamingSheetId === sh.id;
@@ -3190,7 +3429,7 @@ export function OmniExcelEditor({
                     if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                     if (e.key === 'Escape') setRenamingSheetId(null);
                   }}
-                  className="w-28 rounded border border-[#107C41] bg-white px-2 py-0.5 text-xs font-semibold"
+                  className="w-28 rounded border border-[#107C41] bg-white dark:bg-[#0F172A] px-2 py-0.5 text-xs font-semibold text-[#1E2430] dark:text-[#F1F5F9]"
                 />
               ) : (
                 <button
@@ -3202,8 +3441,8 @@ export function OmniExcelEditor({
                   }}
                   className={`inline-flex items-center gap-1 rounded-t px-3 py-1 font-medium transition-colors whitespace-nowrap ${
                     active
-                      ? 'bg-white text-[#107C41] font-semibold border border-b-0 border-[#CBD5E1]'
-                      : 'text-[#475569] hover:bg-white/60'
+                      ? 'bg-white dark:bg-[#0F172A] text-[#107C41] dark:text-[#34D399] font-semibold border border-b-0 border-[#CBD5E1] dark:border-[#334155]'
+                      : 'text-[#475569] dark:text-[#CBD5E1] hover:bg-white/60 dark:hover:bg-[#334155]'
                   }`}
                 >
                   {protectedSheets[sh.id] && <Lock className="h-3 w-3 text-[#B91C1C]" />}
@@ -3218,7 +3457,7 @@ export function OmniExcelEditor({
                     setRenameDraft(sh.name);
                   }}
                   aria-label="Переименовать лист"
-                  className="ml-0.5 rounded p-1 text-[#64748B] hover:bg-white"
+                  className="ml-0.5 rounded p-1 text-[#64748B] dark:text-[#94A3B8] hover:bg-white dark:hover:bg-[#334155]"
                 >
                   <Pencil className="h-3 w-3" />
                 </button>
@@ -3237,7 +3476,7 @@ export function OmniExcelEditor({
             ]);
             setActiveSheetId(id);
           }}
-          className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#334155] hover:bg-white whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#334155] dark:text-[#CBD5E1] hover:bg-white dark:hover:bg-[#334155] whitespace-nowrap shrink-0"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>Лист</span>
@@ -3251,7 +3490,7 @@ export function OmniExcelEditor({
               setSheets(remaining);
               setActiveSheetId(remaining[0].id);
             }}
-            className="ml-auto inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[#64748B] hover:bg-[#FEF2F2] hover:text-[#B91C1C] whitespace-nowrap shrink-0"
+            className="ml-auto inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[#64748B] dark:text-[#94A3B8] hover:bg-[#FEF2F2] dark:hover:bg-[#450A0A]/50 hover:text-[#B91C1C] dark:hover:text-[#FCA5A5] whitespace-nowrap shrink-0"
           >
             <Trash2 className="h-3 w-3" />
             <span>Удалить лист</span>
@@ -3260,7 +3499,7 @@ export function OmniExcelEditor({
       </div>
 
       {/* MS Excel Bottom Status Bar with Live Range Aggregations */}
-      <div className="no-print hidden md:flex flex-wrap items-center justify-between gap-2 border-t border-[#D8DDE6] bg-[#F8FAFC] px-4 py-1.5 text-[11px] text-[#525C6E]">
+      <div className="no-print hidden md:flex flex-wrap items-center justify-between gap-2 border-t border-[#D8DDE6] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] px-4 py-1.5 text-[11px] text-[#525C6E] dark:text-[#CBD5E1]">
         <div className="flex items-center gap-3 font-mono tabular-nums">
           <span>Листов: {sheets.length}</span>
           <span>·</span>
@@ -3270,18 +3509,18 @@ export function OmniExcelEditor({
           {isActiveSheetProtected && (
             <>
               <span>·</span>
-              <span className="font-semibold text-[#B91C1C]">Лист защищён</span>
+              <span className="font-semibold text-[#B91C1C] dark:text-[#FCA5A5]">Лист защищён</span>
             </>
           )}
           {showFormulasMode && (
             <>
               <span>·</span>
-              <span className="font-semibold text-[#185ABD]">Режим аудита формул</span>
+              <span className="font-semibold text-[#185ABD] dark:text-[#60A5FA]">Режим аудита формул</span>
             </>
           )}
         </div>
         {rangeSummary && (
-          <div className="flex items-center gap-3 font-mono tabular-nums text-[#107C41] font-semibold">
+          <div className="flex items-center gap-3 font-mono tabular-nums text-[#107C41] dark:text-[#34D399] font-semibold">
             <span>Сумма: {rangeSummary.sum.toLocaleString('ru-RU')}</span>
             <span>Среднее: {Number(rangeSummary.avg.toFixed(2)).toLocaleString('ru-RU')}</span>
             <span>Мин/Макс: {rangeSummary.min.toLocaleString('ru-RU')} / {rangeSummary.max.toLocaleString('ru-RU')}</span>

@@ -109,7 +109,9 @@ export function isSafeGitHubUrl(url: string): boolean {
     const parsed = new URL(url);
     return (
       parsed.protocol === 'https:' &&
-      (parsed.hostname === 'github.com' || parsed.hostname === 'objects.githubusercontent.com')
+      (parsed.hostname === 'github.com' ||
+        parsed.hostname === 'objects.githubusercontent.com' ||
+        parsed.hostname === 'release-assets.githubusercontent.com')
     );
   } catch {
     return false;
@@ -292,6 +294,99 @@ export async function checkForGitHubUpdate(rawRepo: string): Promise<UpdateCheck
       currentVersion,
       error: err instanceof Error ? err.message : 'Сетевая ошибка при проверке обновлений.',
     };
+  }
+}
+
+export async function fetchReleaseSha256Sums(
+  assets: ReleaseAssetInfo[]
+): Promise<Record<string, string>> {
+  const sumsAsset = assets.find((a) => a.name === 'SHA256SUMS.txt' && isSafeGitHubUrl(a.downloadUrl));
+  if (!sumsAsset) return {};
+  try {
+    const endpoint = isNativeTauriRuntime()
+      ? sumsAsset.downloadUrl
+      : `/api/releases/sha256sums?url=${encodeURIComponent(sumsAsset.downloadUrl)}`;
+    const res = await fetch(endpoint);
+    if (!res.ok) return {};
+    const text = await res.text();
+    return parseSha256Sums(text);
+  } catch {
+    return {};
+  }
+}
+
+export async function verifyNativeOrWebSha256(
+  buffer: ArrayBuffer,
+  expectedHex: string
+): Promise<boolean> {
+  if (isNativeTauriRuntime() && window.__TAURI_INTERNALS__) {
+    try {
+      const arr = Array.from(new Uint8Array(buffer));
+      return await window.__TAURI_INTERNALS__.invoke<boolean>('verify_sha256_native', {
+        bytes: arr,
+        expectedHex,
+      });
+    } catch {
+      // fall back to WebCrypto below
+    }
+  }
+  return verifyBufferSha256(buffer, expectedHex);
+}
+
+export async function runNativeWindowsSilentUpdate(): Promise<{
+  triggered: boolean;
+  message: string;
+}> {
+  if (!isNativeTauriRuntime() || !window.__TAURI_INTERNALS__) {
+    return {
+      triggered: false,
+      message: 'Тихое автообновление без переустановки активно внутри установленного Windows (.exe) или Android (.apk) приложения.',
+    };
+  }
+  try {
+    const updateMeta = await window.__TAURI_INTERNALS__.invoke<{
+      rid?: number;
+      version?: string;
+    } | null>('plugin:updater|check');
+    if (!updateMeta || typeof updateMeta.rid !== 'number') {
+      return {
+        triggered: false,
+        message: 'Подписанный манифест latest.json не вернул нового обновления для тихой установки.',
+      };
+    }
+    await window.__TAURI_INTERNALS__.invoke<void>('plugin:updater|download_and_install', {
+      rid: updateMeta.rid,
+    });
+    await window.__TAURI_INTERNALS__.invoke<void>('plugin:process|restart');
+    return {
+      triggered: true,
+      message: `Обновление v${updateMeta.version ?? ''} установлено — перезапуск...`,
+    };
+  } catch (err) {
+    return {
+      triggered: false,
+      message:
+        err instanceof Error
+          ? `Тихое обновление через updater: ${err.message}`
+          : 'Не удалось выполнить тихое обновление через tauri-plugin-updater.',
+    };
+  }
+}
+
+export interface GitHubWorkflowFileItem {
+  path: string;
+  name: string;
+  content: string;
+}
+
+export async function fetchGitHubWorkflowFiles(): Promise<GitHubWorkflowFileItem[]> {
+  try {
+    const res = await fetch('/api/github-workflows');
+    if (!res.ok) return [];
+    const json = (await res.json()) as { files?: GitHubWorkflowFileItem[] };
+    return Array.isArray(json.files) ? json.files : [];
+  } catch {
+    return [];
   }
 }
 

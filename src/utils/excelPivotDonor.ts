@@ -232,3 +232,33 @@ export function generateVirtualLedgerRows(count: number): LargeGridRow[] {
   }
   return rows;
 }
+
+export function filterVirtualLedgerRows(
+  rows: LargeGridRow[],
+  filterText: string,
+  statusFilter: 'all' | 'В графике' | 'Риск' | 'Экономия'
+): { filteredRows: LargeGridRow[]; totalPlan: number; totalFact: number } {
+  const q = filterText.trim().toLowerCase();
+  let planSum = 0;
+  let factSum = 0;
+  const out: LargeGridRow[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (statusFilter !== 'all' && r.status !== statusFilter) continue;
+    if (
+      q &&
+      !(
+        r.region.toLowerCase().includes(q) ||
+        r.department.toLowerCase().includes(q) ||
+        r.category.toLowerCase().includes(q) ||
+        r.date.includes(q)
+      )
+    ) {
+      continue;
+    }
+    out.push(r);
+    planSum += r.plan;
+    factSum += r.fact;
+  }
+  return { filteredRows: out, totalPlan: planSum, totalFact: factSum };
+}

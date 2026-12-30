@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BookMarked, Check, FileCheck2, GitPullRequest, X } from 'lucide-react';
 import {
   buildFootnotesHtmlBlock,
@@ -52,6 +52,15 @@ export function WordProModal({
   const [hdrDraft, setHdrDraft] = useState(headerText);
   const [ftrDraft, setFtrDraft] = useState(footerText);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const issues = checkRussianEnglishTypography(plainText);
@@ -81,7 +90,7 @@ export function WordProModal({
             type="button"
             onClick={onClose}
             aria-label="Закрыть Word Pro"
-            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded text-[#525C6E] dark:text-[#94A3B8] hover:bg-[#F3F4F6] dark:hover:bg-[#334155]"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded text-[#525C6E] dark:text-[#94A3B8] hover:bg-[#F3F4F6] dark:hover:bg-[#334155]"
           >
             <X className="h-4 w-4" />
           </button>

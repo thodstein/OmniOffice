@@ -331,19 +331,23 @@ export function TemplateGalleryModal({
       role="dialog"
       aria-modal="true"
       aria-label="Галерея шаблонов OmniOffice"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/60 p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-[#CBD5E1] bg-white text-[#1E2430] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1E293B] text-[#1E2430] dark:text-[#F1F5F9] shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#0F172A] px-4 py-3">
           <div className="flex items-center gap-2">
-            <LayoutTemplate className="h-4 w-4 text-[#185ABD]" />
+            <LayoutTemplate className="h-4 w-4 text-[#185ABD] dark:text-[#60A5FA]" />
             <h2 className="text-sm font-bold">Галерея готовых шаблонов OmniOffice</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Закрыть галерею шаблонов"
-            className="rounded p-1 hover:bg-[#E2E8F0]"
+            className="rounded p-1 text-[#525C6E] dark:text-[#94A3B8] hover:bg-[#E2E8F0] dark:hover:bg-[#334155]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -351,7 +355,7 @@ export function TemplateGalleryModal({
 
         <div className="flex-1 overflow-y-auto p-4 space-y-5">
           <section>
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-[#185ABD]">
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-[#185ABD] dark:text-[#60A5FA]">
               <FileText className="h-3.5 w-3.5" />
               <span>Word — Документы (.docx)</span>
             </div>
@@ -364,17 +368,17 @@ export function TemplateGalleryModal({
                     onApplyWordTemplate(tpl);
                     onClose();
                   }}
-                  className="rounded border border-[#CBD5E1] bg-[#F8FAFC] p-3 text-left transition-colors hover:border-[#185ABD] hover:bg-[#EFF6FF]"
+                  className="rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#0F172A] p-3 text-left transition-colors hover:border-[#185ABD] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A]/30"
                 >
-                  <div className="text-xs font-bold text-[#1E2430]">{tpl.title}</div>
-                  <div className="mt-1 text-[11px] text-[#475569] leading-snug">{tpl.subtitle}</div>
+                  <div className="text-xs font-bold text-[#1E2430] dark:text-[#F8FAFC]">{tpl.title}</div>
+                  <div className="mt-1 text-[11px] text-[#475569] dark:text-[#94A3B8] leading-snug">{tpl.subtitle}</div>
                 </button>
               ))}
             </div>
           </section>
 
           <section>
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-[#107C41]">
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-[#107C41] dark:text-[#34D399]">
               <FileSpreadsheet className="h-3.5 w-3.5" />
               <span>Excel — Таблицы с живыми формулами (.xlsx)</span>
             </div>
@@ -387,17 +391,17 @@ export function TemplateGalleryModal({
                     onApplyExcelTemplate(tpl);
                     onClose();
                   }}
-                  className="rounded border border-[#CBD5E1] bg-[#F8FAFC] p-3 text-left transition-colors hover:border-[#107C41] hover:bg-[#ECFDF5]"
+                  className="rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#0F172A] p-3 text-left transition-colors hover:border-[#107C41] hover:bg-[#ECFDF5] dark:hover:bg-[#064E3B]/30"
                 >
-                  <div className="text-xs font-bold text-[#1E2430]">{tpl.title}</div>
-                  <div className="mt-1 text-[11px] text-[#475569] leading-snug">{tpl.subtitle}</div>
+                  <div className="text-xs font-bold text-[#1E2430] dark:text-[#F8FAFC]">{tpl.title}</div>
+                  <div className="mt-1 text-[11px] text-[#475569] dark:text-[#94A3B8] leading-snug">{tpl.subtitle}</div>
                 </button>
               ))}
             </div>
           </section>
 
           <section>
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-[#C43E1C]">
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-[#C43E1C] dark:text-[#FB923C]">
               <Presentation className="h-3.5 w-3.5" />
               <span>PowerPoint — Презентации (.pptx)</span>
             </div>
@@ -410,10 +414,10 @@ export function TemplateGalleryModal({
                     onApplySlidesTemplate(tpl);
                     onClose();
                   }}
-                  className="rounded border border-[#CBD5E1] bg-[#F8FAFC] p-3 text-left transition-colors hover:border-[#C43E1C] hover:bg-[#FFF7ED]"
+                  className="rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#0F172A] p-3 text-left transition-colors hover:border-[#C43E1C] hover:bg-[#FFF7ED] dark:hover:bg-[#7C2D12]/30"
                 >
-                  <div className="text-xs font-bold text-[#1E2430]">{tpl.title}</div>
-                  <div className="mt-1 text-[11px] text-[#475569] leading-snug">{tpl.subtitle}</div>
+                  <div className="text-xs font-bold text-[#1E2430] dark:text-[#F8FAFC]">{tpl.title}</div>
+                  <div className="mt-1 text-[11px] text-[#475569] dark:text-[#94A3B8] leading-snug">{tpl.subtitle}</div>
                 </button>
               ))}
             </div>

@@ -64,11 +64,13 @@ import { generateBarcodeDataUrl, type BarcodeFormatType } from '../utils/mailMer
 import { captureElementToPngDataUrl } from '../utils/offlineOcrDonor';
 import { analyzeSlideContrastAndPalette } from '../utils/wave6Donors';
 import { SlidesKonvaCanvasModal } from './SlidesKonvaCanvasModal';
+import type { DocumentCommandOp } from '../utils/aiDocumentActions';
 
 export interface SlidesDeckState {
   title: string;
   slides: SlideDocumentItem[];
   json: string;
+  activeIndex?: number;
 }
 
 interface OmniSlidesEditorProps {
@@ -78,6 +80,9 @@ interface OmniSlidesEditorProps {
   onConsumeIncoming?: () => void;
   incomingAppendSlide?: { id: string; slide: SlideDocumentItem } | null;
   onConsumeAppendSlide?: () => void;
+  incomingCommands?: { id: string; ops: DocumentCommandOp[] } | null;
+  onConsumeCommands?: () => void;
+  onOpenProToolkit?: () => void;
   onAskAiForDeck?: (prompt: string) => void;
   onChangeState: (state: SlidesDeckState) => void;
   onNotify: (msg: string) => void;
@@ -464,6 +469,9 @@ export function OmniSlidesEditor({
   onConsumeIncoming,
   incomingAppendSlide,
   onConsumeAppendSlide,
+  incomingCommands,
+  onConsumeCommands,
+  onOpenProToolkit,
   onAskAiForDeck,
   onChangeState,
   onNotify,
@@ -578,10 +586,73 @@ export function OmniSlidesEditor({
     onConsumeAppendSlide?.();
   }, [incomingAppendSlide, onConsumeAppendSlide, slides.length]);
 
+  // Execute batch AI direct presentation commands
+  useEffect(() => {
+    if (!incomingCommands || incomingCommands.ops.length === 0) return;
+    let nextIdx = safeIndex;
+    setSlides((prevSlides) => {
+      let next = prevSlides.map((s) => ({ ...s }));
+      for (const op of incomingCommands.ops) {
+        if (op.type === 'slides_update_active') {
+          const cur = next[nextIdx];
+          if (cur) {
+            next[nextIdx] = {
+              ...cur,
+              ...(op.title !== undefined ? { title: op.title } : {}),
+              ...(op.subtitle !== undefined ? { subtitle: op.subtitle } : {}),
+              ...(op.body !== undefined ? { body: op.body } : {}),
+              ...(op.notes !== undefined ? { notes: op.notes } : {}),
+              ...(op.layout ? { layout: op.layout } : {}),
+            };
+          }
+        } else if (op.type === 'slides_add_slide') {
+          next.push({
+            id: `ai-sl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title: op.title,
+            subtitle: op.subtitle || '',
+            body: op.body,
+            layout: op.layout || 'bullets',
+            notes: op.notes || '',
+            transition: 'fade',
+          });
+          nextIdx = next.length - 1;
+        } else if (op.type === 'slides_replace_deck') {
+          if (op.title) setDocTitle(op.title);
+          next = op.slides.map((s, i) => ({
+            id: `ai-deck-${Date.now()}-${i}`,
+            title: s.title,
+            subtitle: s.subtitle || '',
+            body: s.body,
+            layout: s.layout || 'bullets',
+            notes: s.notes || '',
+            transition: 'fade',
+          }));
+          nextIdx = 0;
+        } else if (op.type === 'slides_set_theme') {
+          setThemeId(op.themeId);
+          setCustomAccent('');
+        } else if (op.type === 'slides_navigate') {
+          if (op.direction === 'next') nextIdx = Math.min(next.length - 1, safeIndex + 1);
+          else if (op.direction === 'prev') nextIdx = Math.max(0, safeIndex - 1);
+          else if (op.direction === 'first') nextIdx = 0;
+          else if (op.direction === 'last') nextIdx = Math.max(0, next.length - 1);
+          else if (op.direction === 'jump' && typeof op.slideIndex === 'number') {
+            nextIdx = Math.max(0, Math.min(next.length - 1, op.slideIndex - 1));
+          }
+        } else if (op.type === 'slides_present') {
+          setPresenting(op.enter !== false);
+        }
+      }
+      return next;
+    });
+    setActiveIndex(nextIdx);
+    onConsumeCommands?.();
+  }, [incomingCommands, safeIndex, onConsumeCommands]);
+
   // Persist to localStorage and notify parent App
   useEffect(() => {
     const json = JSON.stringify(slides, null, 2);
-    onChangeState({ title: docTitle, slides, json });
+    onChangeState({ title: docTitle, slides, json, activeIndex: safeIndex });
     try {
       localStorage.setItem(
         STORAGE_KEY_SLIDES,
@@ -598,7 +669,7 @@ export function OmniSlidesEditor({
     } catch {
       // ignore quota errors
     }
-  }, [docTitle, slides, themeId, customAccent, aspectRatio, slideFooter, showSlideNumbers, onChangeState]);
+  }, [docTitle, slides, safeIndex, themeId, customAccent, aspectRatio, slideFooter, showSlideNumbers, onChangeState]);
 
   // Trigger transition animation key & clear pen strokes on slide change
   useEffect(() => {
@@ -1228,7 +1299,7 @@ export function OmniSlidesEditor({
           : '';
 
   return (
-    <div className="flex flex-1 flex-col bg-[#F3F4F6] text-[#1E2430] min-w-0">
+    <div className="omni-dark-surface flex flex-1 flex-col bg-[#F3F4F6] dark:bg-[#0F172A] text-[#1E2430] dark:text-[#F1F5F9] min-w-0">
       {/* Hidden file inputs */}
       <input
         ref={importPptxInputRef}
@@ -2245,7 +2316,7 @@ export function OmniSlidesEditor({
                     </div>
                   </div>
                   <div
-                    className={`aspect-video rounded border ${theme.bgClass} ${theme.borderClass} p-2 overflow-hidden`}
+                    className={`omni-slide-card aspect-video rounded border ${theme.bgClass} ${theme.borderClass} p-2 overflow-hidden`}
                   >
                     <div className={`text-[9px] font-bold truncate ${theme.titleClass}`}>
                       {sl.title}
@@ -2260,7 +2331,7 @@ export function OmniSlidesEditor({
               <button
                 type="button"
                 onClick={() => addSlide('bullets')}
-                className="shrink-0 w-32 md:w-full rounded border border-dashed border-[#94A3B8] bg-white/70 py-3 text-xs font-medium text-[#475569] hover:border-[#C43E1C] hover:text-[#C43E1C] flex items-center justify-center gap-1"
+                className="shrink-0 w-32 md:w-full rounded border border-dashed border-[#94A3B8] bg-white/70 dark:border-[#475569] dark:bg-[#1E293B] py-3 text-xs font-medium text-[#475569] dark:text-[#CBD5E1] hover:border-[#C43E1C] hover:text-[#C43E1C] dark:hover:bg-[#334155] flex items-center justify-center gap-1"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>Слайд</span>
@@ -2286,7 +2357,7 @@ export function OmniSlidesEditor({
                           ? { backgroundImage: 'linear-gradient(135deg, #ECFDF5 0%, #D1FAE5 100%)' }
                           : undefined
                 }
-                className={`relative ${aspectRatio === '4:3' ? 'aspect-[4/3]' : 'aspect-video'} w-full rounded-lg border ${theme.bgClass} ${theme.borderClass} ${
+                className={`omni-slide-card relative ${aspectRatio === '4:3' ? 'aspect-[4/3]' : 'aspect-video'} w-full rounded-lg border ${theme.bgClass} ${theme.borderClass} ${
                   deckFont === 'serif' ? 'font-serif' : deckFont === 'mono' ? 'font-mono' : 'font-sans'
                 } shadow-md p-5 sm:p-8 flex flex-col justify-between overflow-auto ${transitionAnimClass}`}
               >

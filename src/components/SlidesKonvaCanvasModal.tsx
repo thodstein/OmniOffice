@@ -28,6 +28,15 @@ export function SlidesKonvaCanvasModal({
   const [animKind, setAnimKind] = useState<'fade' | 'slide' | 'zoom'>('zoom');
 
   useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  useEffect(() => {
     if (!open || !containerRef.current) return;
     const width = Math.min(820, containerRef.current.clientWidth || 760);
     const height = Math.round((width * 9) / 16);
@@ -278,7 +287,7 @@ export function SlidesKonvaCanvasModal({
             type="button"
             onClick={onClose}
             aria-label="Закрыть векторный холст"
-            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded text-[#525C6E] hover:bg-[#F3F4F6] dark:hover:bg-[#334155]"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded text-[#525C6E] dark:text-[#94A3B8] hover:bg-[#F3F4F6] dark:hover:bg-[#334155]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -289,21 +298,21 @@ export function SlidesKonvaCanvasModal({
             <button
               type="button"
               onClick={() => addShape('rect')}
-              className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] px-2.5 py-1.5 font-medium"
+              className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] px-2.5 py-1.5 font-medium text-[#1E2430] dark:text-[#F1F5F9]"
             >
               <Square className="h-3.5 w-3.5 text-[#107C41]" /> Фигура
             </button>
             <button
               type="button"
               onClick={() => addShape('circle')}
-              className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] px-2.5 py-1.5 font-medium"
+              className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] px-2.5 py-1.5 font-medium text-[#1E2430] dark:text-[#F1F5F9]"
             >
               <Circle className="h-3.5 w-3.5 text-[#185ABD]" /> Круг
             </button>
             <button
               type="button"
               onClick={() => addShape('text')}
-              className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] px-2.5 py-1.5 font-medium"
+              className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] px-2.5 py-1.5 font-medium text-[#1E2430] dark:text-[#F1F5F9]"
             >
               <Type className="h-3.5 w-3.5 text-[#C43E1C]" /> Текст
             </button>
@@ -311,7 +320,7 @@ export function SlidesKonvaCanvasModal({
               type="button"
               disabled={!selectedName}
               onClick={deleteSelected}
-              className="inline-flex items-center gap-1 rounded border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1.5 font-medium text-[#B91C1C] disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded border border-[#FECACA] dark:border-[#991B1B] bg-[#FEF2F2] dark:bg-[#450A0A]/50 px-2.5 py-1.5 font-medium text-[#B91C1C] dark:text-[#FCA5A5] disabled:opacity-40"
             >
               <Trash2 className="h-3.5 w-3.5" /> Удалить
             </button>
@@ -322,7 +331,7 @@ export function SlidesKonvaCanvasModal({
               value={animKind}
               onChange={(e) => setAnimKind(e.target.value as typeof animKind)}
               aria-label="Тип анимации"
-              className="rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] px-2 py-1.5 text-xs"
+              className="rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#1E293B] px-2 py-1.5 text-xs text-[#1E2430] dark:text-[#F1F5F9]"
             >
               <option value="zoom">Масштаб (Zoom)</option>
               <option value="slide">Сдвиг (Slide)</option>

@@ -228,6 +228,65 @@ app.get('/api/releases/latest', async (req, res) => {
   }
 });
 
+app.get('/api/releases/sha256sums', async (req, res) => {
+  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    res.status(400).json({ error: 'Некорректный URL SHA256SUMS.txt.' });
+    return;
+  }
+
+  const allowedHost =
+    parsed.protocol === 'https:' &&
+    (parsed.hostname === 'github.com' ||
+      parsed.hostname === 'objects.githubusercontent.com' ||
+      parsed.hostname === 'release-assets.githubusercontent.com');
+
+  if (!allowedHost) {
+    res.status(400).json({ error: 'Разрешены только официальные URL релизов GitHub.' });
+    return;
+  }
+
+  try {
+    const ghRes = await fetch(parsed.toString(), {
+      headers: { 'User-Agent': 'OmniOffice-AutoUpdater/2.0.0' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!ghRes.ok) {
+      res.status(ghRes.status).json({ error: `Не удалось получить SHA256SUMS.txt (${ghRes.status}).` });
+      return;
+    }
+    const text = await ghRes.text();
+    res.type('text/plain').send(text.slice(0, 100_000));
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Ошибка загрузки SHA256SUMS.txt.',
+    });
+  }
+});
+
+app.get('/api/github-workflows', (_req, res) => {
+  const workflowFiles = [
+    '.github/workflows/build-windows-android.yml',
+    '.github/workflows/release-windows-android.yml',
+  ];
+  const files = workflowFiles
+    .map((relPath) => {
+      const fullPath = path.join(__dirname, relPath);
+      if (!fs.existsSync(fullPath)) return null;
+      return {
+        path: relPath,
+        name: path.basename(relPath),
+        content: fs.readFileSync(fullPath, 'utf8'),
+      };
+    })
+    .filter((item): item is { path: string; name: string; content: string } => Boolean(item));
+
+  res.json({ files });
+});
+
 app.get('/api/download-source-zip', async (_req, res) => {
   try {
     const zip = new JSZip();
@@ -520,6 +579,157 @@ app.post('/api/ai/vision-ocr', async (req, res) => {
       answer,
       model: 'gemini-helium',
       provider: 'gemini-free',
+    });
+  } catch (err) {
+    const formatted = formatGeminiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+const documentCommandSchema = z.object({
+  mode: z.enum(['word', 'excel', 'powerpoint']).default('word'),
+  instruction: z.string().trim().min(1, 'Введите указание для редактирования документа.').max(4000),
+  documentContext: z.string().max(18000).optional().default(''),
+  crossSuiteContext: z
+    .object({
+      word: z.string().max(12000).optional(),
+      excel: z.string().max(12000).optional(),
+      slides: z.string().max(12000).optional(),
+    })
+    .optional(),
+  model: z.string().optional().default('gemini-helium'),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        text: z.string().max(1500),
+      })
+    )
+    .max(8)
+    .optional()
+    .default([]),
+});
+
+app.post('/api/ai/document-command', async (req, res) => {
+  try {
+    const parsed = documentCommandSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Некорректные параметры команды документа.',
+      });
+      return;
+    }
+
+    const { mode, instruction, documentContext, crossSuiteContext, model, history } = parsed.data;
+    const ai = getAiClient();
+    const safeModel = ALLOWED_FREE_GEMINI_MODELS.has(model) ? model : 'gemini-helium';
+
+    const historyText = history
+      .slice(-6)
+      .map((h) => `${h.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${h.text.slice(0, 900)}`)
+      .join('\n');
+
+    const crossDigest = crossSuiteContext
+      ? [
+          crossSuiteContext.word ? `[Word]:\n${crossSuiteContext.word.slice(0, 5000)}` : '',
+          crossSuiteContext.excel ? `[Excel]:\n${crossSuiteContext.excel.slice(0, 5000)}` : '',
+          crossSuiteContext.slides ? `[PowerPoint]:\n${crossSuiteContext.slides.slice(0, 5000)}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      : '';
+
+    const fullPrompt = [
+      `Активный редактор: ${mode.toUpperCase()}`,
+      documentContext ? `Текущее состояние активного документа:\n${documentContext.slice(0, 14000)}` : '',
+      crossDigest ? `Контекст соседних модулей OmniOffice:\n${crossDigest}` : '',
+      historyText ? `История диалога:\n${historyText}` : '',
+      `Указание пользователя:\n${instruction}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n---\n\n');
+
+    const interaction = await ai.interactions.create({
+      model: safeModel,
+      input: fullPrompt,
+      system_instruction: `Ты исполнительный ИИ-агент пакета OmniOffice (Word, Excel, PowerPoint). Твоя задача — выполнять прямые указания пользователя по изменению документов и возвращать JSON формата {"reply": string, "operations": [...]}.
+Поддерживаемые операции в массиве operations:
+1) {"type":"word_replace_text","find":"старый текст","replace":"новый текст","replaceAll":true} — точечная замена фразы/термина в Word без переписывания всего документа.
+2) {"type":"word_apply_redlines","edits":[{"before":"фраза до","after":"фраза после","reason":"почему"}]} — список точечных правок (Track Changes) в Word.
+3) {"type":"word_append_html","html":"<h2>...</h2><p>...</p>"} — добавить новый раздел/таблицу/резюме в конец документа Word (чистый HTML h1-h3,p,ul,ol,table без тегов script).
+4) {"type":"word_replace_html","title":"опц. заголовок","html":"<h1>...</h1>..."} — полная переработка/перевод/редактура документа Word целиком.
+5) {"type":"word_set_header_footer","headerText":"...","footerText":"...","watermarkText":"..."} — задать колонтитулы или водяной знак Word.
+6) {"type":"excel_set_cells","updates":{"A1":"Значение","D7":"=SUM(D2:D6)"},"sheetName":"опц. имя листа"} — записать значения и формулы HyperFormula в конкретные ячейки Excel.
+7) {"type":"excel_rename_sheet","name":"Новое имя"} — переименовать текущий лист Excel.
+8) {"type":"excel_add_sheet","name":"Название листа","rows":[["Кол1","Кол2"],["Знач1","=A2*2"]]} — создать новый лист Excel с готовыми данными и формулами.
+9) {"type":"excel_sort_active","colIndex":0,"direction":"asc"} — отсортировать активный лист Excel по индексу столбца (0 = A).
+10) {"type":"slides_update_active","title":"...","subtitle":"...","body":"...","notes":"...","layout":"title|bullets|two-col|metrics|table|timeline|chart"} — изменить текущий слайд PowerPoint.
+11) {"type":"slides_add_slide","title":"...","subtitle":"...","body":"...","layout":"bullets|metrics|table|timeline|chart|two-col","notes":"..."} — добавить новый слайд.
+12) {"type":"slides_replace_deck","title":"...","slides":[{"title":"...","subtitle":"...","body":"...","layout":"...","notes":"..."}]} — пересобрать всю презентацию PowerPoint целиком.
+13) {"type":"slides_set_theme","themeId":"executive|midnight|emerald|crimson|paper|blueprint"} — сменить тему оформления презентации.
+14) {"type":"switch_module","mode":"word|excel|powerpoint"} — переключиться в другой редактор, если нужно.
+
+Правила:
+- Если пользователь просит внести правки, всегда формируй минимально достаточный и точный список operations.
+- Если пользователь задаёт просто аналитический вопрос (например, сверка фактов или объяснение без изменения файла), оставь operations: [] и подробно ответь в reply.
+- В поле reply пиши краткий и понятный отчёт на русском языке.`,
+      generation_config: {
+        thinking_level: safeModel === 'gemini-helium' ? 'low' : 'minimal',
+      },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            reply: { type: 'string' },
+            operations: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  type: { type: 'string' },
+                },
+                required: ['type'],
+              },
+            },
+          },
+          required: ['reply', 'operations'],
+        },
+      },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim();
+    if (!rawText) {
+      res.status(502).json({ error: 'Gemini вернул пустой ответ команды.' });
+      return;
+    }
+
+    let parsedJson: unknown = rawText;
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      const m = /\{[\s\S]*\}/.exec(rawText);
+      if (m) {
+        try {
+          parsedJson = JSON.parse(m[0]);
+        } catch {
+          parsedJson = { reply: rawText, operations: [] };
+        }
+      }
+    }
+
+    const record =
+      parsedJson && typeof parsedJson === 'object'
+        ? (parsedJson as { reply?: unknown; operations?: unknown })
+        : { reply: rawText, operations: [] };
+
+    res.json({
+      reply: typeof record.reply === 'string' && record.reply.trim() ? record.reply.trim() : 'Команда обработана.',
+      operations: Array.isArray(record.operations) ? record.operations : [],
+      provider: 'gemini-free',
+      model: safeModel,
     });
   } catch (err) {
     const formatted = formatGeminiError(err);
@@ -996,6 +1206,86 @@ app.post('/api/ai/agent', async (req, res) => {
       summary: plan.summary,
       model: 'gemini-helium',
       actions: Array.isArray(plan.actions) ? plan.actions.slice(0, 6) : [],
+    });
+  } catch (err) {
+    const formatted = formatGeminiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+function computeCosineSimilarity(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < len; i++) {
+    const va = a[i] || 0;
+    const vb = b[i] || 0;
+    dot += va * vb;
+    normA += va * va;
+    normB += vb * vb;
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom > 0 ? dot / denom : 0;
+}
+
+const SemanticSearchRequestSchema = z.object({
+  query: z.string().trim().min(3, 'Введите смысловой запрос не короче 3 символов.').max(600),
+  chunks: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(120),
+        module: z.enum(['word', 'excel', 'powerpoint', 'vault']),
+        title: z.string().min(1).max(200),
+        text: z.string().min(1).max(4000),
+      })
+    )
+    .min(1, 'В открытых документах пока нет текста для семантического поиска.')
+    .max(24),
+});
+
+app.post('/api/ai/semantic-search', async (req, res) => {
+  const parsed = SemanticSearchRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Некорректные параметры семантического поиска.',
+    });
+    return;
+  }
+
+  try {
+    const ai = getAiClient();
+    const { query, chunks } = parsed.data;
+    const result = await ai.models.embedContent({
+      model: 'gemini-embedding-2',
+      contents: [query, ...chunks.map((c) => `${c.title}\n${c.text.slice(0, 1400)}`)],
+    });
+
+    const embeddings = result.embeddings ?? [];
+    const queryVector = embeddings[0]?.values ?? [];
+    if (!queryVector.length) {
+      res.status(502).json({ error: 'Gemini Embedding-2 не вернул вектор запроса.' });
+      return;
+    }
+
+    const matches = chunks
+      .map((chunk, idx) => {
+        const vec = embeddings[idx + 1]?.values ?? [];
+        return {
+          id: chunk.id,
+          module: chunk.module,
+          title: chunk.title,
+          snippet: chunk.text.replace(/\s+/g, ' ').trim().slice(0, 140),
+          score: computeCosineSimilarity(queryVector, vec),
+        };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6);
+
+    res.json({
+      matches,
+      model: 'gemini-embedding-2',
     });
   } catch (err) {
     const formatted = formatGeminiError(err);

@@ -1187,7 +1187,32 @@ export function evaluateCellValue(
   cellId: string,
   grid: CellGrid,
   visited: Set<string> = new Set(),
-  namedRanges?: NamedRangesMap
+  namedRanges?: NamedRangesMap,
+  activeMemo?: Map<string, string>
+): string {
+  const raw = grid[cellId] ?? '';
+  if (!raw.startsWith('=')) return raw;
+
+  const upperId = cellId.toUpperCase();
+  const isSynthetic = upperId === '__SUB__' || upperId === '__LET__';
+  const memo = activeMemo ?? new Map<string, string>();
+  if (!isSynthetic && memo.has(upperId)) {
+    return memo.get(upperId)!;
+  }
+
+  const res = evaluateCellValueUncached(cellId, grid, visited, namedRanges, memo);
+  if (!isSynthetic && res !== '#CYCLE!') {
+    memo.set(upperId, res);
+  }
+  return res;
+}
+
+function evaluateCellValueUncached(
+  cellId: string,
+  grid: CellGrid,
+  visited: Set<string> = new Set(),
+  namedRanges?: NamedRangesMap,
+  memo?: Map<string, string>
 ): string {
   const raw = grid[cellId] ?? '';
   if (!raw.startsWith('=')) return raw;
@@ -1205,11 +1230,11 @@ export function evaluateCellValue(
   const formula = substituteNamedRanges(normalizeRussianFormulaAliases(rawFormula), namedRanges);
 
   const evalSub = (exprStr: string): string =>
-    evaluateCellValue('__SUB__', { ...grid, __SUB__: `=${exprStr}` }, nextVisited, namedRanges);
+    evaluateCellValue('__SUB__', { ...grid, __SUB__: `=${exprStr}` }, nextVisited, namedRanges, memo);
 
   const getRawOrEvaluated = (ref: string): string => {
     const cleanRef = ref.replace(/\$/g, '').toUpperCase();
-    return evaluateCellValue(cleanRef, grid, nextVisited, namedRanges);
+    return evaluateCellValue(cleanRef, grid, nextVisited, namedRanges, memo);
   };
 
   const getNumeric = (ref: string): number => {
@@ -3339,7 +3364,7 @@ export function evaluateCellValue(
   // Replace remaining cell references (including $A$1 absolute syntax)
   let hadCycle = false;
   const withRefs = expr.replace(/(?<![A-Z0-9_])\$?([A-Z]+)\$?(\d+)\b/gi, (_m, col: string, row: string) => {
-    const val = evaluateCellValue(`${col.toUpperCase()}${row}`, grid, nextVisited, namedRanges);
+    const val = evaluateCellValue(`${col.toUpperCase()}${row}`, grid, nextVisited, namedRanges, memo);
     if (val === '#CYCLE!') {
       hadCycle = true;
       return '0';
@@ -3373,11 +3398,12 @@ export const TOTAL_EXCEL_FORMULAS_COUNT = MERGED_EXCEL_FUNCTION_CATALOG.length;
 
 export function gridToCsv(grid: CellGrid, rows: number, cols: number, namedRanges?: NamedRangesMap): string {
   const lines: string[] = [];
+  const memo = new Map<string, string>();
   for (let r = 1; r <= rows; r += 1) {
     const rowVals: string[] = [];
     for (let c = 0; c < cols; c += 1) {
       const ref = `${colIndexToLetter(c)}${r}`;
-      const val = evaluateCellValue(ref, grid, new Set(), namedRanges);
+      const val = evaluateCellValue(ref, grid, new Set(), namedRanges, memo);
       const escaped = /[",\n]/.test(val) ? `"${val.replace(/"/g, '""')}"` : val;
       rowVals.push(escaped);
     }

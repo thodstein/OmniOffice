@@ -7,6 +7,7 @@ import {
 } from './nativeBridge';
 
 import type { SlideDocumentItem } from '../utils/openXmlCodecs';
+import { parseAiCommandEnvelope, type DocumentCommandOp } from '../utils/aiDocumentActions';
 
 export type AiProviderId = 'gemini-free' | 'local-ai' | 'windows-copilot';
 
@@ -36,6 +37,9 @@ export interface AiChatMessage {
   extractedMermaid?: string;
   extractedSlide?: { title: string; subtitle: string; body: string; notes: string };
   extractedDeck?: SlideDocumentItem[];
+  commandOps?: DocumentCommandOp[];
+  appliedOps?: boolean;
+  rolledBackOps?: boolean;
 }
 
 export const AI_SETTINGS_STORAGE_KEY = 'omnioffice_ai_copilot_settings_v1';
@@ -548,6 +552,80 @@ export async function transcribeAudioWithGemini(params: {
     throw new Error(data.error || 'Не удалось расшифровать аудиозапись.');
   }
   return { transcript: data.transcript };
+}
+
+export async function runAiDocumentCommand(params: {
+  settings: AiCopilotSettings;
+  mode: 'word' | 'excel' | 'powerpoint';
+  instruction: string;
+  documentContext: string;
+  crossSuiteContext?: { word?: string; excel?: string; slides?: string };
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+}): Promise<{ reply: string; operations: DocumentCommandOp[]; providerLabel: string }> {
+  const { settings, mode, instruction, documentContext, crossSuiteContext, history } = params;
+
+  const callServerCommand = async () => {
+    const res = await fetch('/api/ai/document-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode,
+        instruction,
+        documentContext,
+        crossSuiteContext,
+        model: settings.geminiModel,
+        history,
+      }),
+    });
+    const data = (await res.json()) as {
+      reply?: string;
+      operations?: unknown[];
+      model?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || 'Не удалось выполнить ИИ-команду документа.');
+    }
+    const envelope = parseAiCommandEnvelope({ reply: data.reply, operations: data.operations });
+    return {
+      reply: envelope.reply,
+      operations: envelope.operations,
+      providerLabel: `Gemini Agent (${data.model || settings.geminiModel}) · Команды`,
+    };
+  };
+
+  if (settings.provider === 'gemini-free') {
+    return callServerCommand();
+  }
+
+  // Loopback local AI fallback supporting structured command JSON
+  const endpoint =
+    settings.provider === 'local-ai' ? settings.localEndpoint : settings.windowsFoundryEndpoint;
+  const model =
+    settings.provider === 'local-ai' ? settings.localModel : settings.windowsFoundryModel;
+
+  const commandSysPrompt =
+    'Ты агент OmniOffice. Верни ТОЛЬКО валидный JSON {"reply":"краткий отчёт","operations":[{"type":"..."}]}. Поддерживаемые type: word_replace_text, word_replace_html, word_append_html, word_apply_redlines, excel_set_cells, excel_add_sheet, excel_rename_sheet, slides_update_active, slides_add_slide, slides_replace_deck, slides_set_theme, switch_module.';
+  const userPrompt = `Редактор: ${mode.toUpperCase()}\nДокумент:\n${documentContext.slice(0, 6000)}\n\nКоманда:\n${instruction}`;
+
+  try {
+    const raw = await callLoopbackAi(endpoint, model, commandSysPrompt, userPrompt);
+    const envelope = parseAiCommandEnvelope(raw);
+    return {
+      reply: envelope.reply,
+      operations: envelope.operations,
+      providerLabel: `${settings.provider === 'local-ai' ? 'Локальный ИИ' : 'Windows AI'} (${model}) · Команды`,
+    };
+  } catch (err) {
+    if (settings.autoFallbackToGemini) {
+      const fb = await callServerCommand();
+      return {
+        ...fb,
+        providerLabel: `${fb.providerLabel} (авто-резерв)`,
+      };
+    }
+    throw err;
+  }
 }
 
 export async function handoffToWindowsCopilotApp(promptWithContext: string): Promise<string> {

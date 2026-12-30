@@ -307,3 +307,71 @@
   }
 }
 
+/* Cohesive Dark Mode for Office Editor Chrome (preserves A4 document paper & slide themes) */
+.dark .omni-dark-surface {
+  background-color: #0F172A;
+  color: #E2E8F0;
+}
+
+.dark .omni-dark-surface :where(
+  .bg-white,
+  .bg-\[\#FAFBFD\],
+  .bg-\[\#FAFCFB\]
+):not(.tz-print-sheet):not(.tz-print-sheet *):not(.omni-slide-card):not(.omni-slide-card *):not(td):not(td *) {
+  background-color: #1E293B;
+}
+
+.dark .omni-dark-surface :where(
+  .bg-\[\#F8FAFC\],
+  .bg-\[\#F1F5F9\],
+  .bg-\[\#F3F4F6\],
+  .bg-\[\#E8ECF2\]
+):not(.tz-print-sheet):not(.tz-print-sheet *):not(.omni-slide-card):not(.omni-slide-card *):not(td):not(td *) {
+  background-color: #0F172A;
+}
+
+.dark .omni-dark-surface :where(
+  .border-\[\#D8DDE6\],
+  .border-\[\#CBD5E1\],
+  .border-\[\#E2E5EC\],
+  .border-\[\#E2E8F0\],
+  .border-\[\#E5E7EB\],
+  .border-\[\#EEF1F5\]
+):not(.tz-print-sheet):not(.tz-print-sheet *):not(.omni-slide-card):not(.omni-slide-card *) {
+  border-color: #334155;
+}
+
+.dark .omni-dark-surface :where(
+  .text-\[\#1E2430\],
+  .text-\[\#111827\],
+  .text-\[\#334155\]
+):not(.tz-print-sheet):not(.tz-print-sheet *):not(.omni-slide-card):not(.omni-slide-card *):not(td):not(td *) {
+  color: #F1F5F9;
+}
+
+.dark .omni-dark-surface :where(
+  .text-\[\#475569\],
+  .text-\[\#525C6E\],
+  .text-\[\#64748B\]
+):not(.tz-print-sheet):not(.tz-print-sheet *):not(.omni-slide-card):not(.omni-slide-card *):not(td):not(td *) {
+  color: #94A3B8;
+}
+
+.dark .omni-dark-surface :where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]),
+  select,
+  textarea
+):not(.tz-print-sheet *):not(.omni-slide-card *):not(td *) {
+  background-color: #0F172A;
+  color: #F1F5F9;
+  border-color: #334155;
+}
+
+.dark .omni-dark-surface :where(button):hover:not(:disabled):not(.tz-print-sheet *):not(.omni-slide-card *) {
+  filter: brightness(1.08);
+}
+
+.dark .omni-dark-surface .bg-\[\#E2E5EC\],
+.dark .omni-dark-surface .bg-\[\#D8DDE6\] {
+  background-color: #334155;
+}

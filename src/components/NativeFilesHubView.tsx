@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowRightLeft,
   CloudUpload,
   Cpu,
   Download,
@@ -36,6 +37,7 @@ import { buildRichDocxBlob } from '../utils/richDocxCodec';
 import { recognizeImageOfflineOcr } from '../utils/offlineOcrDonor';
 import { sanitizeOfficeHtml } from '../utils/structuredDataDonor';
 import { AutoUpdateCard } from './AutoUpdateCard';
+import { BatchConverterModal } from './BatchConverterModal';
 import { PdfStudioProModal } from './PdfStudioProModal';
 import { VaultAndLanSyncCard } from './VaultAndLanSyncCard';
 
@@ -89,6 +91,7 @@ export function NativeFilesHubView({
   const [isRunningHubOcr, setIsRunningHubOcr] = useState(false);
   const [hubOcrProgress, setHubOcrProgress] = useState(0);
   const [showPdfProModal, setShowPdfProModal] = useState(false);
+  const [showBatchConverter, setShowBatchConverter] = useState(false);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const pdfToWordInputRef = useRef<HTMLInputElement | null>(null);
   const ocrToWordInputRef = useRef<HTMLInputElement | null>(null);
@@ -230,7 +233,7 @@ export function NativeFilesHubView({
   };
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 space-y-8 pb-24 md:pb-8">
+    <div className="omni-dark-surface mx-auto max-w-6xl px-4 py-6 sm:px-6 space-y-8 pb-24 md:pb-8">
       {/* Section 1: Native Rust + Tauri v2 Windows & Android Build */}
       <section className="rounded-lg border border-[#D8DDE6] dark:border-[#334155] bg-white dark:bg-[#1E293B] p-6 space-y-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between border-b border-[#E2E5EC] dark:border-[#334155] pb-5">
@@ -268,7 +271,7 @@ export function NativeFilesHubView({
             <button
               type="button"
               onClick={onDownloadWorkspaceZip}
-              className="inline-flex items-center gap-2 rounded-md border border-[#CBD5E1] bg-white px-4 py-2.5 text-xs font-semibold text-[#1E2430] transition-colors hover:bg-[#F8FAFC] whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 rounded-md border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#0F172A] px-4 py-2.5 text-xs font-semibold text-[#1E2430] dark:text-[#F1F5F9] transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#334155] whitespace-nowrap shrink-0"
             >
               <FileArchive className="h-4 w-4 text-[#107C41]" aria-hidden="true" />
               <span>Документы (.zip)</span>
@@ -363,7 +366,7 @@ export function NativeFilesHubView({
               type="button"
               onClick={() => void handleAuditIntegrity()}
               disabled={isAuditing}
-              className="inline-flex items-center gap-1.5 rounded border border-[#107C41] bg-[#F0FDF4] px-3 py-1.5 text-xs font-semibold text-[#107C41] hover:bg-[#DCFCE7] whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded border border-[#107C41] bg-[#F0FDF4] dark:bg-[#052E16]/40 px-3 py-1.5 text-xs font-semibold text-[#107C41] dark:text-[#34D399] hover:bg-[#DCFCE7] whitespace-nowrap shrink-0"
             >
               <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{isAuditing ? 'Проверка...' : 'Целостность (FNV-1a)'}</span>
@@ -372,7 +375,7 @@ export function NativeFilesHubView({
               type="button"
               onClick={() => void refreshNativeFiles()}
               disabled={isLoadingNative}
-              className="inline-flex items-center gap-1.5 rounded border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-[#334155] dark:text-[#E2E8F0] hover:bg-[#F8FAFC] dark:hover:bg-[#334155] whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isLoadingNative ? 'animate-spin' : ''}`} aria-hidden="true" />
               <span>Обновить</span>
@@ -381,30 +384,30 @@ export function NativeFilesHubView({
         </div>
 
         {integrityReport && integrityReport.length > 0 && (
-          <div className="rounded-md border border-[#BBF7D0] bg-[#F0FDF4]/60 p-3 space-y-2">
-            <div className="flex items-center justify-between text-xs font-semibold text-[#166534]">
+          <div className="rounded-md border border-[#BBF7D0] dark:border-[#15803D] bg-[#F0FDF4]/60 dark:bg-[#052E16]/40 p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#166534] dark:text-[#BBF7D0]">
               <span>Отчёт целостности документов (потоковый FNV-1a 64-bit)</span>
               <span className="font-mono tabular-nums">{integrityReport.length} объ.</span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[11px]">
                 <thead>
-                  <tr className="border-b border-[#BBF7D0] text-[#166534]">
+                  <tr className="border-b border-[#BBF7D0] dark:border-[#15803D] text-[#166534] dark:text-[#86EFAC]">
                     <th className="py-1 pr-3 font-medium">Документ</th>
                     <th className="py-1 pr-3 font-medium text-right">Размер</th>
                     <th className="py-1 pr-3 font-medium">Контрольная сумма (64-bit)</th>
                     <th className="py-1 text-right font-medium">Структура</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#DCFCE7]">
+                <tbody className="divide-y divide-[#DCFCE7] dark:divide-[#14532D]">
                   {integrityReport.map((item) => (
                     <tr key={item.name}>
-                      <td className="py-1.5 pr-3 font-medium text-[#1E2430]">{item.name}</td>
+                      <td className="py-1.5 pr-3 font-medium text-[#1E2430] dark:text-[#F1F5F9]">{item.name}</td>
                       <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-[#475569] dark:text-[#CBD5E1]">
                         {formatBytes(item.sizeBytes)}
                       </td>
-                      <td className="py-1.5 pr-3 font-mono text-[#166534]">{item.fnv1a64Hex}</td>
-                      <td className="py-1.5 text-right font-medium text-[#15803D]">
+                      <td className="py-1.5 pr-3 font-mono text-[#166534] dark:text-[#86EFAC]">{item.fnv1a64Hex}</td>
+                      <td className="py-1.5 text-right font-medium text-[#15803D] dark:text-[#4ADE80]">
                         {item.validOpenxmlHeader ? 'OK (целостен)' : 'Требует проверки'}
                       </td>
                     </tr>
@@ -420,17 +423,17 @@ export function NativeFilesHubView({
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[#E2E5EC] text-[#525C6E] dark:text-[#94A3B8]">
+                  <tr className="border-b border-[#E2E5EC] dark:border-[#334155] text-[#525C6E] dark:text-[#94A3B8]">
                     <th className="py-2 pr-4 font-medium">Файл</th>
                     <th className="py-2 pr-4 font-medium">Формат</th>
                     <th className="py-2 pr-4 font-medium text-right">Размер</th>
                     <th className="py-2 text-right font-medium">Действия</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#EEF1F5]">
+                <tbody className="divide-y divide-[#EEF1F5] dark:divide-[#334155]">
                   {nativeFiles.map((file) => (
-                    <tr key={file.path} className="hover:bg-[#F8FAFC]">
-                      <td className="py-2.5 pr-4 font-medium text-[#1E2430]">{file.name}</td>
+                    <tr key={file.path} className="hover:bg-[#F8FAFC] dark:hover:bg-[#0F172A]/60">
+                      <td className="py-2.5 pr-4 font-medium text-[#1E2430] dark:text-[#F1F5F9]">{file.name}</td>
                       <td className="py-2.5 pr-4 font-mono text-[#525C6E] dark:text-[#94A3B8]">.{file.extension}</td>
                       <td className="py-2.5 pr-4 text-right font-mono tabular-nums text-[#525C6E] dark:text-[#94A3B8]">
                         {formatBytes(file.sizeBytes)}
@@ -439,7 +442,7 @@ export function NativeFilesHubView({
                         <button
                           type="button"
                           onClick={() => void handleOpenNative(file)}
-                          className="rounded bg-[#EFF6FF] px-2.5 py-1 font-semibold text-[#185ABD] hover:bg-[#DBEAFE]"
+                          className="rounded bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 px-2.5 py-1 font-semibold text-[#185ABD] dark:text-[#93C5FD] hover:bg-[#DBEAFE]"
                         >
                           Открыть
                         </button>
@@ -498,7 +501,7 @@ export function NativeFilesHubView({
                   type="button"
                   onClick={onRefreshDrive}
                   disabled={isLoadingDrive}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#0F172A] px-3 py-2 text-xs font-medium text-[#334155] dark:text-[#E2E8F0] hover:bg-[#F8FAFC] dark:hover:bg-[#334155] whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${isLoadingDrive ? 'animate-spin' : ''}`} aria-hidden="true" />
                   <span>Обновить</span>
@@ -509,7 +512,7 @@ export function NativeFilesHubView({
                 type="button"
                 onClick={onSignInDrive}
                 disabled={isSigningIn}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#185ABD] bg-white px-3.5 py-2 text-xs font-semibold text-[#185ABD] hover:bg-[#EFF6FF] whitespace-nowrap shrink-0 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#185ABD] bg-white dark:bg-[#0F172A] px-3.5 py-2 text-xs font-semibold text-[#185ABD] dark:text-[#60A5FA] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A]/30 whitespace-nowrap shrink-0 disabled:opacity-60"
               >
                 <CloudUpload className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{isSigningIn ? 'Подключение...' : 'Подключить Google Диск'}</span>
@@ -523,19 +526,19 @@ export function NativeFilesHubView({
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[#E2E5EC] text-[#525C6E] dark:text-[#94A3B8]">
+                  <tr className="border-b border-[#E2E5EC] dark:border-[#334155] text-[#525C6E] dark:text-[#94A3B8]">
                     <th className="py-2 pr-4 font-medium">Файл на Google Диске</th>
                     <th className="py-2 pr-4 font-medium">Изменён</th>
                     <th className="py-2 text-right font-medium">Действия</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#EEF1F5]">
+                <tbody className="divide-y divide-[#EEF1F5] dark:divide-[#334155]">
                   {driveFiles.slice(0, 15).map((file) => {
                     const isSheet = file.name.endsWith('.xlsx') || file.mimeType.includes('spreadsheet');
                     const isSlide = file.name.endsWith('.pptx') || file.mimeType.includes('presentation');
                     return (
-                      <tr key={file.id} className="hover:bg-[#F8FAFC]">
-                        <td className="py-2.5 pr-4 font-medium text-[#1E2430]">
+                      <tr key={file.id} className="hover:bg-[#F8FAFC] dark:hover:bg-[#0F172A]/60">
+                        <td className="py-2.5 pr-4 font-medium text-[#1E2430] dark:text-[#F1F5F9]">
                           <span className="inline-flex items-center gap-2">
                             {isSheet ? (
                               <FileSpreadsheet className="h-3.5 w-3.5 text-[#107C41]" aria-hidden="true" />
@@ -556,7 +559,7 @@ export function NativeFilesHubView({
                           <button
                             type="button"
                             onClick={() => onOpenDriveFileInOffice(file)}
-                            className="rounded bg-[#EFF6FF] px-2.5 py-1 font-semibold text-[#185ABD] hover:bg-[#DBEAFE]"
+                            className="rounded bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 px-2.5 py-1 font-semibold text-[#185ABD] dark:text-[#93C5FD] hover:bg-[#DBEAFE]"
                           >
                             В Офис
                           </button>
@@ -588,21 +591,22 @@ export function NativeFilesHubView({
         )}
       </section>
 
-      {/* Section 4: PDF Studio (pdf-lib) */}
+      {/* Section 4: PDF Studio (pdf-lib) & Batch Converter */}
       <section className="rounded-lg border border-[#D8DDE6] dark:border-[#334155] bg-white dark:bg-[#1E293B] p-6 space-y-4">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4 text-[#C43E1C]" aria-hidden="true" />
             <h2 className="font-display text-base font-semibold text-[#1E2430] dark:text-[#F1F5F9]">
-              PDF-Студия (pdf-lib): Склейка + Водяной знак + Нумерация
+              PDF-Студия Pro и Пакетный конвертер форматов
             </h2>
           </div>
-          <span className="font-mono text-[11px] font-semibold text-[#C43E1C]">
-            100% локально · бинарный PDF
+          <span className="font-mono text-[11px] font-semibold text-[#C43E1C] dark:text-[#FB923C]">
+            100% локально · бинарный PDF и ZIP
           </span>
         </div>
         <p className="text-xs leading-relaxed text-[#525C6E] dark:text-[#94A3B8]">
-          Объединяйте несколько <code className="font-mono">.pdf</code> документов в один файл, ставьте диагональный водяной знак (латиница/штамп) и добавляйте сквозную нумерацию страниц прямо на устройстве без загрузки на сервер.
+          Объединяйте и редактируйте <code className="font-mono">.pdf</code> (аннотации, поля AcroForm, закраска Redaction, перестановка/выделение страниц, водяной знак) и массово конвертируйте документы и таблицы между{' '}
+          <code className="font-mono">.docx / .xlsx / .pdf / .md / .csv / .yaml / .xml</code>.
         </p>
         <input
           ref={pdfInputRef}
@@ -642,7 +646,7 @@ export function NativeFilesHubView({
           <button
             type="button"
             onClick={() => pdfInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 font-semibold text-[#1E2430] hover:bg-[#EFF6FF]"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#CBD5E1] dark:border-[#475569] bg-[#F8FAFC] dark:bg-[#0F172A] px-3 py-1.5 font-semibold text-[#1E2430] dark:text-[#F1F5F9] hover:bg-[#EFF6FF] dark:hover:bg-[#334155]"
           >
             <FileCheck2 className="h-3.5 w-3.5 text-[#185ABD]" aria-hidden="true" />
             <span>Выбрать PDF-файлы ({pdfFiles.length})</span>
@@ -657,9 +661,17 @@ export function NativeFilesHubView({
           </button>
           <button
             type="button"
+            onClick={() => setShowBatchConverter(true)}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#185ABD] px-3 py-1.5 font-semibold text-white hover:bg-[#144A9C]"
+          >
+            <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Пакетный конвертер (.zip)</span>
+          </button>
+          <button
+            type="button"
             disabled={isConvertingPdfToWord}
             onClick={() => pdfToWordInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#185ABD] bg-[#EFF6FF] px-3 py-1.5 font-semibold text-[#185ABD] hover:bg-[#DBEAFE] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#185ABD] bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 px-3 py-1.5 font-semibold text-[#185ABD] dark:text-[#93C5FD] hover:bg-[#DBEAFE] disabled:opacity-50"
           >
             <FileText className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{isConvertingPdfToWord ? 'Извлечение PDF.js...' : 'Открыть PDF в Word (PDF.js)'}</span>
@@ -668,7 +680,7 @@ export function NativeFilesHubView({
             type="button"
             disabled={isRunningHubOcr}
             onClick={() => ocrToWordInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#107C41] bg-[#F0FDF4] px-3 py-1.5 font-semibold text-[#107C41] hover:bg-[#DCFCE7] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#107C41] bg-[#F0FDF4] dark:bg-[#052E16]/40 px-3 py-1.5 font-semibold text-[#107C41] dark:text-[#34D399] hover:bg-[#DCFCE7] disabled:opacity-50"
             title="100% локальное распознавание текста на фото/скане (RUS+ENG) без интернета"
           >
             <ScanText className="h-3.5 w-3.5" aria-hidden="true" />
@@ -682,9 +694,9 @@ export function NativeFilesHubView({
             onChange={(e) => setPdfWatermark(e.target.value)}
             placeholder="Водяной знак (напр. CONFIDENTIAL)"
             aria-label="Текст водяного знака PDF"
-            className="w-full sm:w-56 rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#1E2430] focus:border-[#C43E1C] focus:outline-none"
+            className="w-full sm:w-56 rounded border border-[#CBD5E1] dark:border-[#475569] bg-white dark:bg-[#0F172A] px-2.5 py-1.5 text-xs text-[#1E2430] dark:text-[#F1F5F9] focus:border-[#C43E1C] focus:outline-none"
           />
-          <label className="inline-flex items-center gap-1.5 text-xs text-[#334155] cursor-pointer">
+          <label className="inline-flex items-center gap-1.5 text-xs text-[#334155] dark:text-[#CBD5E1] cursor-pointer">
             <input
               type="checkbox"
               checked={pdfAddNumbers}
@@ -706,7 +718,7 @@ export function NativeFilesHubView({
             <button
               type="button"
               onClick={() => setPdfFiles([])}
-              className="rounded border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1.5 text-[11px] font-medium text-[#B91C1C] hover:bg-[#FEE2E2]"
+              className="rounded border border-[#FECACA] bg-[#FEF2F2] dark:bg-[#450A0A] px-2.5 py-1.5 text-[11px] font-medium text-[#B91C1C] dark:text-[#FCA5A5] hover:bg-[#FEE2E2]"
             >
               Очистить список
             </button>
@@ -717,11 +729,11 @@ export function NativeFilesHubView({
             {pdfFiles.map((f, idx) => (
               <span
                 key={`${f.name}-${idx}`}
-                className="inline-flex items-center gap-1.5 rounded border border-[#E2E5EC] bg-[#F8FAFC] px-2 py-0.5 text-[#334155]"
+                className="inline-flex items-center gap-1.5 rounded border border-[#E2E5EC] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#0F172A] px-2 py-0.5 text-[#334155] dark:text-[#E2E8F0]"
               >
                 <span className="font-mono text-[#94A3B8]">{idx + 1}.</span>
                 <span className="font-medium">{f.name}</span>
-                <span className="font-mono text-[10px] text-[#64748B]">({formatBytes(f.size)})</span>
+                <span className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8]">({formatBytes(f.size)})</span>
               </span>
             ))}
           </div>
@@ -948,6 +960,12 @@ export function NativeFilesHubView({
       <PdfStudioProModal
         open={showPdfProModal}
         onClose={() => setShowPdfProModal(false)}
+        onNotify={onNotify}
+      />
+
+      <BatchConverterModal
+        open={showBatchConverter}
+        onClose={() => setShowBatchConverter(false)}
         onNotify={onNotify}
       />
     </div>

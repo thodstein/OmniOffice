@@ -6,12 +6,15 @@ import {
   CornerDownLeft,
   FileSpreadsheet,
   FileText,
+  Loader2,
   Presentation,
   Search,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { safeEvalArithmetic } from '../utils/formulaEngine';
 import { fuzzySearchItems } from '../utils/excelStatsDonor';
+import { evaluateSmartQuickCalc } from '../utils/proOfficeFeatures';
 
 export interface CommandPaletteAction {
   id: string;
@@ -29,21 +32,42 @@ export interface CrossDocSearchHit {
   onOpen: () => void;
 }
 
+export interface SemanticInputChunk {
+  id: string;
+  module: 'word' | 'excel' | 'powerpoint';
+  title: string;
+  text: string;
+}
+
+interface SemanticMatchHit {
+  id: string;
+  module: 'word' | 'excel' | 'powerpoint' | 'vault';
+  title: string;
+  snippet: string;
+  score: number;
+}
+
 interface CommandPaletteModalProps {
   open: boolean;
   actions: CommandPaletteAction[];
   searchDocuments?: (query: string) => CrossDocSearchHit[];
+  getSemanticChunks?: () => SemanticInputChunk[];
+  onOpenSemanticModule?: (module: 'word' | 'excel' | 'powerpoint') => void;
   onNotify?: (msg: string) => void;
   onClose: () => void;
 }
 
 function tryEvaluateQuickMath(rawQuery: string): { expr: string; formatted: string; rawValue: string } | null {
+  const smart = evaluateSmartQuickCalc(rawQuery);
+  if (smart) {
+    return { expr: smart.expr, formatted: smart.formatted, rawValue: smart.rawValue };
+  }
+
   const trimmed = rawQuery.trim();
   if (!trimmed) return null;
   const startsWithEq = trimmed.startsWith('=');
   const expr = (startsWithEq ? trimmed.slice(1) : trimmed).replace(/,/g, '.').trim();
   if (!expr) return null;
-  // Must contain at least one digit and one arithmetic operator (or start with '=')
   if (!/^[0-9+\-*/^().%\s]+$/.test(expr)) return null;
   if (!startsWithEq && !/[+\-*/^%]/.test(expr)) return null;
   if (!/\d/.test(expr)) return null;
@@ -66,11 +90,16 @@ export function CommandPaletteModal({
   open,
   actions,
   searchDocuments,
+  getSemanticChunks,
+  onOpenSemanticModule,
   onNotify,
   onClose,
 }: CommandPaletteModalProps) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [semanticHits, setSemanticHits] = useState<SemanticMatchHit[]>([]);
+  const [semanticLoading, setSemanticLoading] = useState(false);
+  const [semanticError, setSemanticError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const mathResult = useMemo(() => tryEvaluateQuickMath(query), [query]);
@@ -99,12 +128,23 @@ export function CommandPaletteModal({
   }, [actions, query]);
 
   useEffect(() => {
-    if (open) {
-      setQuery('');
-      setSelectedIndex(0);
-      window.setTimeout(() => inputRef.current?.focus(), 20);
-    }
-  }, [open]);
+    if (!open) return;
+    setQuery('');
+    setSelectedIndex(0);
+    setSemanticHits([]);
+    setSemanticError(null);
+    window.setTimeout(() => inputRef.current?.focus(), 20);
+    const onWinKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onWinKey);
+    return () => window.removeEventListener('keydown', onWinKey);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    setSemanticHits([]);
+    setSemanticError(null);
+  }, [query]);
 
   useEffect(() => {
     if (selectedIndex >= filtered.length) {
@@ -113,6 +153,35 @@ export function CommandPaletteModal({
   }, [filtered.length, selectedIndex]);
 
   if (!open) return null;
+
+  const runSemanticSearch = async () => {
+    const q = query.trim();
+    if (q.length < 3 || !getSemanticChunks) return;
+    const chunks = getSemanticChunks().slice(0, 24);
+    if (chunks.length === 0) {
+      setSemanticError('В открытых документах пока нет текста для семантического поиска.');
+      return;
+    }
+
+    setSemanticLoading(true);
+    setSemanticError(null);
+    try {
+      const res = await fetch('/api/ai/semantic-search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: q, chunks }),
+      });
+      const data = (await res.json()) as { matches?: SemanticMatchHit[]; error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || `Ошибка сервера ${res.status}`);
+      }
+      setSemanticHits(Array.isArray(data.matches) ? data.matches : []);
+    } catch (err) {
+      setSemanticError(err instanceof Error ? err.message : 'Ошибка семантического ИИ-поиска.');
+    } finally {
+      setSemanticLoading(false);
+    }
+  };
 
   const copyMathResult = () => {
     if (!mathResult) return;
@@ -158,26 +227,41 @@ export function CommandPaletteModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-lg border border-[#CBD5E1] bg-white shadow-xl"
+        className="w-full max-w-xl overflow-hidden rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1E293B] shadow-xl"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
-        <div className="flex items-center gap-2.5 border-b border-[#E2E5EC] px-4 py-3">
-          <Search className="h-4 w-4 shrink-0 text-[#64748B]" aria-hidden="true" />
+        <div className="flex items-center gap-2.5 border-b border-[#E2E5EC] dark:border-[#334155] px-4 py-3">
+          <Search className="h-4 w-4 shrink-0 text-[#64748B] dark:text-[#94A3B8]" aria-hidden="true" />
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Поиск команды, текста в документах или расчёт (=125000*1.2)..."
+            placeholder="Команда, текст, =125000*1.2, 100 USD в RUB, 15% от 240000..."
             aria-label="Поиск команд в палитре"
-            className="flex-1 bg-transparent text-sm text-[#1E2430] placeholder:text-[#94A3B8] focus:outline-none"
+            className="flex-1 bg-transparent text-sm text-[#1E2430] dark:text-[#F8FAFC] placeholder:text-[#94A3B8] focus:outline-none"
           />
+          {query.trim().length >= 3 && getSemanticChunks && !mathResult && (
+            <button
+              type="button"
+              disabled={semanticLoading}
+              onClick={() => void runSemanticSearch()}
+              className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] dark:border-[#1D4ED8] bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 px-2 py-1 text-[11px] font-semibold text-[#185ABD] dark:text-[#93C5FD] hover:bg-[#DBEAFE] dark:hover:bg-[#1E3A8A]/70 shrink-0 disabled:opacity-60"
+            >
+              {semanticLoading ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+              )}
+              <span>По смыслу</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
             aria-label="Закрыть командную палитру"
-            className="rounded p-1 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#1E2430]"
+            className="rounded p-1 text-[#64748B] dark:text-[#94A3B8] hover:bg-[#F1F5F9] dark:hover:bg-[#334155] hover:text-[#1E2430] dark:hover:text-[#F8FAFC]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -186,14 +270,14 @@ export function CommandPaletteModal({
         <div className="max-h-96 overflow-y-auto py-1.5">
           {/* Live Instant Calculator */}
           {mathResult && (
-            <div className="mx-2 mb-2 flex items-center justify-between gap-3 rounded-md border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2.5">
+            <div className="mx-2 mb-2 flex items-center justify-between gap-3 rounded-md border border-[#BBF7D0] dark:border-[#15803D] bg-[#F0FDF4] dark:bg-[#052E16]/40 px-3.5 py-2.5">
               <div className="flex items-center gap-2.5 min-w-0">
                 <Calculator className="h-4 w-4 shrink-0 text-[#107C41]" aria-hidden="true" />
                 <div className="min-w-0">
-                  <div className="text-[11px] font-mono text-[#475569] truncate">
+                  <div className="text-[11px] font-mono text-[#475569] dark:text-[#CBD5E1] truncate">
                     {mathResult.expr} =
                   </div>
-                  <div className="text-base font-bold font-mono tabular-nums text-[#107C41]">
+                  <div className="text-base font-bold font-mono tabular-nums text-[#107C41] dark:text-[#4ADE80]">
                     {mathResult.formatted}
                   </div>
                 </div>
@@ -209,10 +293,46 @@ export function CommandPaletteModal({
             </div>
           )}
 
+          {semanticError && (
+            <div className="mx-3 my-1.5 rounded border border-[#FECACA] bg-[#FEF2F2] dark:bg-[#450A0A]/60 px-3 py-2 text-[11px] text-[#B91C1C] dark:text-[#FCA5A5]">
+              {semanticError}
+            </div>
+          )}
+
+          {/* Gemini Embedding-2 Semantic Results */}
+          {semanticHits.length > 0 && (
+            <div className="mb-1.5 border-b border-[#EEF1F5] dark:border-[#334155] pb-1.5">
+              <div className="flex items-center gap-1.5 px-4 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#185ABD] dark:text-[#93C5FD]">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                <span>Семантические совпадения (Gemini Embedding-2)</span>
+              </div>
+              {semanticHits.map((hit) => (
+                <button
+                  key={`sem-${hit.id}`}
+                  type="button"
+                  onClick={() => {
+                    const mod = hit.module === 'excel' ? 'excel' : hit.module === 'powerpoint' ? 'powerpoint' : 'word';
+                    onOpenSemanticModule?.(mod);
+                    onClose();
+                  }}
+                  className="flex w-full items-start justify-between gap-3 px-4 py-2 text-left text-xs text-[#1E2430] dark:text-[#F1F5F9] hover:bg-[#EFF6FF] dark:hover:bg-[#334155]"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate">{hit.title}</div>
+                    <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8] truncate">{hit.snippet}</div>
+                  </div>
+                  <span className="shrink-0 rounded bg-[#EFF6FF] dark:bg-[#1E3A8A]/50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#185ABD] dark:text-[#93C5FD]">
+                    {Math.max(0, Math.round(hit.score * 100))}%
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Live Cross-Document Search Matches */}
           {docHits.length > 0 && (
-            <div className="mb-1.5 border-b border-[#EEF1F5] pb-1.5">
-              <div className="px-4 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+            <div className="mb-1.5 border-b border-[#EEF1F5] dark:border-[#334155] pb-1.5">
+              <div className="px-4 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8]">
                 Найдено в документах ({docHits.length})
               </div>
               {docHits.map((hit) => (
@@ -223,7 +343,7 @@ export function CommandPaletteModal({
                     hit.onOpen();
                     onClose();
                   }}
-                  className="flex w-full items-start justify-between gap-3 px-4 py-2 text-left text-xs text-[#1E2430] hover:bg-[#F8FAFC]"
+                  className="flex w-full items-start justify-between gap-3 px-4 py-2 text-left text-xs text-[#1E2430] dark:text-[#F1F5F9] hover:bg-[#F8FAFC] dark:hover:bg-[#334155]"
                 >
                   <div className="flex items-start gap-2.5 min-w-0">
                     {hit.mode === 'word' ? (
@@ -235,10 +355,10 @@ export function CommandPaletteModal({
                     )}
                     <div className="min-w-0">
                       <div className="font-semibold truncate">{hit.title}</div>
-                      <div className="text-[11px] text-[#64748B] truncate">{hit.snippet}</div>
+                      <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8] truncate">{hit.snippet}</div>
                     </div>
                   </div>
-                  <span className="shrink-0 text-[10px] font-medium uppercase text-[#64748B]">
+                  <span className="shrink-0 text-[10px] font-medium uppercase text-[#64748B] dark:text-[#94A3B8]">
                     {hit.mode === 'word' ? 'Word' : hit.mode === 'excel' ? 'Excel' : 'Слайды'}
                   </span>
                 </button>
@@ -247,9 +367,10 @@ export function CommandPaletteModal({
           )}
 
           {/* Command Actions */}
-          {filtered.length === 0 && !mathResult && docHits.length === 0 ? (
-            <div className="px-4 py-8 text-center text-xs text-[#64748B]">
-              Команд и совпадений по запросу «{query}» не найдено.
+          {filtered.length === 0 && !mathResult && docHits.length === 0 && semanticHits.length === 0 ? (
+            <div className="px-4 py-8 text-center text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Команд и точных совпадений по запросу «{query}» не найдено.
+              {query.trim().length >= 3 && getSemanticChunks ? ' Нажмите «По смыслу» выше для ИИ-поиска по контексту.' : ''}
             </div>
           ) : (
             filtered.map((action, idx) => {
@@ -264,17 +385,19 @@ export function CommandPaletteModal({
                     onClose();
                   }}
                   className={`flex w-full items-center justify-between gap-4 px-4 py-2.5 text-left text-xs transition-colors ${
-                    active ? 'bg-[#EFF6FF] text-[#185ABD]' : 'text-[#1E2430] hover:bg-[#F8FAFC]'
+                    active
+                      ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 text-[#185ABD] dark:text-[#93C5FD]'
+                      : 'text-[#1E2430] dark:text-[#F1F5F9] hover:bg-[#F8FAFC] dark:hover:bg-[#334155]'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <Command className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
                     <span className="font-medium truncate">{action.label}</span>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0 text-[11px] text-[#64748B]">
+                  <div className="flex items-center gap-2 shrink-0 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                     <span>{action.category}</span>
                     {action.shortcut && (
-                      <kbd className="rounded border border-[#CBD5E1] bg-[#F8FAFC] px-1.5 py-0.5 font-mono text-[10px] text-[#334155]">
+                      <kbd className="rounded border border-[#CBD5E1] dark:border-[#475569] bg-[#F8FAFC] dark:bg-[#0F172A] px-1.5 py-0.5 font-mono text-[10px] text-[#334155] dark:text-[#E2E8F0]">
                         {action.shortcut}
                       </kbd>
                     )}
