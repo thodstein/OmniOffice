@@ -150,9 +150,11 @@ jobs:
             const c = JSON.parse(fs.readFileSync(p, 'utf8'));
             c.version = process.env.REL_VER;
             c.bundle = c.bundle || {};
+            c.bundle.targets = ['nsis', 'msi'];
             c.bundle.createUpdaterArtifacts = process.env.HAS_SIGNING_KEY === 'true';
             c.plugins = c.plugins || {};
             c.plugins.updater = c.plugins.updater || {};
+            c.plugins.updater.pubkey = c.plugins.updater.pubkey || '';
             c.plugins.updater.endpoints = ['https://github.com/' + process.env.REPO + '/releases/latest/download/latest.json'];
             fs.writeFileSync(p, JSON.stringify(c, null, 2) + '\n');
           "
@@ -177,6 +179,7 @@ jobs:
           cp src-tauri/target/release/bundle/msi/*.msi dist-release/windows/ || true
           cp src-tauri/target/release/bundle/msi/*.sig dist-release/windows/ || true
           ls -lh dist-release/windows
+          test -n "$(find dist-release/windows -maxdepth 1 \( -name '*.exe' -o -name '*.msi' \))"
 
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v4
@@ -196,13 +199,13 @@ jobs:
         with:
           node-version: 22
 
-      - name: Setup JDK 17
-        uses: actions/setup-java@v4
+      - name: Setup JDK 25 (required by Gradle 9 & AGP 9 in Tauri v2.13+)
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 25
 
-      - name: Configure Preinstalled Android SDK & Install NDK 26
+      - name: Configure Preinstalled Android SDK & Install NDK r29 + Platform 37
         shell: bash
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -211,20 +214,25 @@ jobs:
           SDKMGR="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1 || true)"
           if [[ -z "$SDKMGR" ]]; then
             mkdir -p "$SDK_ROOT/cmdline-tools"
-            curl -sSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
+            curl -sSL "https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip" -o /tmp/cmdline-tools.zip
             unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
             mv /tmp/cmdline-tools/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
             SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           fi
           yes | "$SDKMGR" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
-          "$SDKMGR" --sdk_root="$SDK_ROOT" "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
-          echo "NDK_HOME=${SDK_ROOT}/ndk/26.3.11579264" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/26.3.11579264" >> "$GITHUB_ENV"
+          "$SDKMGR" --sdk_root="$SDK_ROOT" "ndk;29.0.13846066" "platforms;android-37" || \
+            "$SDKMGR" --sdk_root="$SDK_ROOT" "ndk;29.0.13846066" "platforms;android-36"
+          NDK_DIR="${SDK_ROOT}/ndk/29.0.13846066"
+          if [[ ! -d "$NDK_DIR" ]]; then
+            NDK_DIR="$(ls -d "${SDK_ROOT}"/ndk/* 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
 
       - name: Setup Rust stable + Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
 
       - name: Cache Rust cargo & target
         uses: Swatinem/rust-cache@v2
@@ -242,9 +250,11 @@ jobs:
             const c = JSON.parse(fs.readFileSync(p, 'utf8'));
             c.version = process.env.REL_VER;
             c.bundle = c.bundle || {};
+            c.bundle.targets = 'all';
             c.bundle.createUpdaterArtifacts = false;
             c.plugins = c.plugins || {};
             c.plugins.updater = c.plugins.updater || {};
+            c.plugins.updater.pubkey = c.plugins.updater.pubkey || '';
             c.plugins.updater.endpoints = ['https://github.com/' + process.env.REPO + '/releases/latest/download/latest.json'];
             fs.writeFileSync(p, JSON.stringify(c, null, 2) + '\n');
           "
@@ -264,6 +274,7 @@ jobs:
           mkdir -p dist-release/android
           find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -exec cp {} dist-release/android/ \;
           ls -lh dist-release/android
+          test -n "$(find dist-release/android -maxdepth 1 -name '*.apk')"
 
       - name: Upload Android Artifact
         uses: actions/upload-artifact@v4

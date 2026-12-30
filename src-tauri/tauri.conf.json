@@ -30,7 +30,7 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": false,
-    "targets": ["nsis", "msi"],
+    "targets": "all",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -40,30 +40,34 @@
     ],
     "category": "Productivity",
     "shortDescription": "Autonomous Rust-powered MS Office suite (Word, Excel 100K, Slides, Visio Diagrams, Offline Whisper & Spellcheck)",
-    "longDescription": "OmniOffice v2.1 — автономный офисный пакет на Rust + Tauri v2: Word Pro + точный предпросмотр DOCX + оффлайн-орфография RU/EN, Excel 100K + calamine/rust_xlsxwriter + Pivot/BI, PowerPoint + Konva + Студия блок-схем, оффлайн-голос Whisper (20 команд), PDF Studio Pro, шифрованный сейф AES-256-GCM и синхронизация QR/WebDAV без зависимости от Google.",
+    "longDescription": "OmniOffice v2.1 is an autonomous Rust + Tauri v2 office suite featuring Word Pro with DOCX preview and offline RU/EN spellcheck, Excel 100K powered by calamine and rust_xlsxwriter with Pivot/BI, PowerPoint + Konva + Flowchart Studio, offline Whisper voice commands, PDF Studio Pro, AES-256-GCM encrypted vault, and QR/WebDAV sync with zero Google dependency.",
     "fileAssociations": [
       {
         "ext": ["docx"],
         "name": "Microsoft Word Document",
-        "description": "Документ Microsoft Word (.docx) — OmniWord",
+        "description": "Microsoft Word Document (.docx) - OmniWord",
+        "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "role": "Editor"
       },
       {
         "ext": ["xlsx", "xls", "ods", "csv"],
         "name": "Spreadsheet Workbook",
-        "description": "Электронная таблица (.xlsx/.xls/.ods/.csv) — OmniExcel",
+        "description": "Spreadsheet Workbook (.xlsx/.xls/.ods/.csv) - OmniExcel",
+        "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "role": "Editor"
       },
       {
         "ext": ["pptx"],
         "name": "PowerPoint Presentation",
-        "description": "Презентация PowerPoint (.pptx) — OmniSlides",
+        "description": "PowerPoint Presentation (.pptx) - OmniSlides",
+        "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "role": "Editor"
       },
       {
         "ext": ["omnioffice"],
         "name": "OmniOffice Workspace Backup",
-        "description": "Снимок рабочего пространства OmniOffice",
+        "description": "OmniOffice Workspace Snapshot (.omnioffice)",
+        "mimeType": "application/octet-stream",
         "role": "Editor"
       }
     ],
